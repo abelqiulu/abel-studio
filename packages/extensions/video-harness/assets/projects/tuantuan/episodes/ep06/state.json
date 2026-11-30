@@ -1,0 +1,101 @@
+{
+  "projectId": "tuantuan",
+  "episodeId": "ep06",
+  "title": "人选出了好答案，AI怎么自己继续练？",
+  "currentStage": "assembly",
+  "createdAt": "2026-11-30T00:48:04.896Z",
+  "updatedAt": "2026-11-30T00:48:04.909Z",
+  "episodeDir": "/Users/choulu/Documents/代码/video-harness-dsh/projects/tuantuan/episodes/ep06",
+  "stages": {
+    "topic": {
+      "stage": "topic",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    },
+    "outline": {
+      "stage": "outline",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    },
+    "roughcut": {
+      "stage": "roughcut",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    },
+    "storyboard": {
+      "stage": "storyboard",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    },
+    "clips": {
+      "stage": "clips",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    },
+    "assembly": {
+      "stage": "assembly",
+      "status": "waiting_review",
+      "version": 1,
+      "artifacts": [
+        "/Users/choulu/Documents/自媒体/tuantuan-ep06/review-v7.mp4",
+        "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/01_推碗_start.jpg",
+        "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/01_推碗_end.jpg",
+        "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/03_翻卡递雨衣_start.jpg"
+      ],
+      "updatedAt": "2026-11-30T00:48:04.909Z",
+      "reviewHistory": [],
+      "summary": "第 6 集 v7 精剪样片 + 3 张高还原度首尾帧待审"
+    },
+    "final": {
+      "stage": "final",
+      "status": "pending",
+      "version": 0,
+      "artifacts": [],
+      "updatedAt": "2026-11-30T00:48:04.896Z",
+      "reviewHistory": []
+    }
+  },
+  "shots": [
+    {
+      "id": "shot-01",
+      "sceneIndices": [
+        0,
+        1,
+        2
+      ],
+      "title": "公园野餐垫·团团推碗",
+      "type": "story",
+      "durationSec": 5,
+      "startFramePath": "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/01_推碗_start.jpg",
+      "endFramePath": "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/01_推碗_end.jpg",
+      "status": "keyframes_ready"
+    },
+    {
+      "id": "shot-03",
+      "sceneIndices": [
+        10,
+        11
+      ],
+      "title": "凉亭翻卡递雨衣",
+      "type": "story",
+      "durationSec": 5,
+      "startFramePath": "/Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/03_翻卡递雨衣_start.jpg",
+      "status": "keyframes_ready"
+    }
+  ]
+}

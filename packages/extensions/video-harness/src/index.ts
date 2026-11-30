@@ -1,0 +1,635 @@
+/** Native DeepSeek Harness (DSH) Video Production Harness: multi-project context, 7-stage human review, pluggable providers & bundled video skills. */
+
+import fs from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import path, { join, sep } from 'node:path'
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import { BUNDLED_SKILL_RANK, type SkillCandidate } from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { parse as parseYaml } from 'yaml'
+import { ProjectStore } from './core/project-store.js'
+import { VideoPipeline } from './core/pipeline.js'
+import type { AutoQcReport, ShotSpec, StageName } from './core/types.js'
+import { MediaProviderRegistry } from './providers/registry.js'
+import { VolcSeedanceProvider } from './providers/volc-seedance.js'
+import { VolcSeedreamProvider } from './providers/volc-seedream.js'
+import { ManualFlowVideoProvider, ManualImportImageProvider } from './providers/manual-flow.js'
+import { EdgeTTSProvider } from './providers/edge-tts.js'
+import { DshChatReviewChannel, ReviewGateway } from './review/gateway.js'
+import { WeChatWeComChannel } from './review/wechat-channel.js'
+import { LocalWebReviewer } from './review/web-reviewer.js'
+
+const execFileAsync = promisify(execFile)
+const SKILL_NAMES = ['remotion-compose', 'video-auto-qc', 'script-continuity'] as const
+
+export interface Config {
+  projectsRoot?: string
+  skillsRoot?: string
+  defaultProject?: string
+  reviewerPort?: number
+  reviewerPublicUrl?: string
+  autoStartReviewer?: boolean
+  wechatWebhookUrl?: string
+}
+
+export interface ResolvedConfig extends Config {
+  defaultProject: string
+  reviewerPort: number
+  autoStartReviewer: boolean
+}
+
+export const Config: z<Config, ResolvedConfig> = z.object({
+  projectsRoot: z.string().min(1),
+  skillsRoot: z.string().min(1),
+  defaultProject: z.string().default('tuantuan'),
+  reviewerPort: z.number().default(3880),
+  reviewerPublicUrl: z.string(),
+  autoStartReviewer: z.boolean().default(true),
+  wechatWebhookUrl: z.string(),
+})
+
+export const name = 'video-harness'
+export const inject = ['tools', 'skills', 'systemPrompt']
+
+function parseSkill(raw: string, filePath: string): { description: string; content: string } {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(raw)
+  if (fm?.[1] === undefined) throw new Error(`video-harness: ${filePath} missing YAML frontmatter`)
+  const meta = parseYaml(fm[1]) as { description?: unknown } | null
+  if (typeof meta?.description !== 'string' || !meta.description) {
+    throw new Error(`video-harness: ${filePath} missing description`)
+  }
+  return { description: meta.description, content: raw.slice(fm[0].length).trim() }
+}
+
+const jsonOutput = {
+  schema: { type: 'json' as const },
+  render: (_args: unknown, value: JsonValue) => [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+}
+
+export function apply(ctx: Context, config: ResolvedConfig): void {
+  const projectsRoot = config.projectsRoot
+    ?? fileURLToPath(new URL('../assets/projects/', import.meta.url))
+  const skillsRoot = config.skillsRoot
+    ?? fileURLToPath(new URL('../assets/skills/', import.meta.url))
+  const defaultProject = config.defaultProject || 'tuantuan'
+  const port = config.reviewerPort || Number(process.env.REVIEWER_PORT || 3880)
+  const publicUrl = config.reviewerPublicUrl || process.env.REVIEWER_PUBLIC_URL || `http://127.0.0.1:${port}`
+
+  const store = new ProjectStore(projectsRoot)
+  const providers = new MediaProviderRegistry()
+  providers.registerImage(new VolcSeedreamProvider())
+  providers.registerImage(new ManualImportImageProvider())
+  providers.registerVideo(new VolcSeedanceProvider())
+  providers.registerVideo(new ManualFlowVideoProvider())
+  providers.registerTTS(new EdgeTTSProvider())
+
+  const reviewGateway = new ReviewGateway()
+  let pipeline!: VideoPipeline
+  const webReviewer = new LocalWebReviewer(store, () => pipeline, port, () => {
+    ctx.emit('system-prompt/change')
+  })
+  pipeline = new VideoPipeline(store, reviewGateway, publicUrl)
+
+  reviewGateway.register(new DshChatReviewChannel())
+  reviewGateway.register(new WeChatWeComChannel(config.wechatWebhookUrl))
+  reviewGateway.register(webReviewer)
+
+  // 0. Automatically inject Workspace Global Context (characters, assets, voices, models, history) into every Agent's System Prompt
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'video-workspace-context',
+    order: 65,
+    text: () => {
+      try {
+        const hydrated = store.hydrateContext(defaultProject)
+        const cfg = hydrated.config
+        const charLines = Object.entries(cfg.characters)
+          .map(([k, c]) => `- **${k}**: ${c.appearancePrompt}\n  参考图: ${c.referenceImages.join(', ')}`)
+          .join('\n')
+        const voiceLines = Object.entries(cfg.voices)
+          .map(([k, v]) => `- **${k}**: ${v.provider} / ${v.voice} (pitch=${v.pitch ?? '0'}, rate=${v.rate ?? '0'})`)
+          .join('\n')
+        const episodes = store.listEpisodes(defaultProject)
+        const activeLine = episodes.length
+          ? episodes.map((e) => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
+          : '- 暂无进行中的剧集（可用 video_pipeline_status 初始化）'
+        return [
+          `## 工作区全局视频上下文（${cfg.name} / id: ${cfg.id}）`,
+          `所有角色设定、整体素材、配音参数、模型路由与剧集记忆已由工作区全局上下文托管，可直接在此基础上推进 7 阶段视频流水线（每阶段提交前先跑机器质检，再调用 video_stage_submit 触发人工审核卡点）。`,
+          `### 人物形象与整体素材`,
+          charLines,
+          `### 配音设定`,
+          voiceLines,
+          `### 模型路由`,
+          `- 编剧: ${cfg.models.scriptLLM.provider}/${cfg.models.scriptLLM.model} | 粗剪: ${cfg.models.roughcut.provider}/${cfg.models.roughcut.model} | 首尾帧生图: ${cfg.models.imageGen.provider}/${cfg.models.imageGen.model} | 视频生成: ${cfg.models.videoGen.provider}/${cfg.models.videoGen.model} | 配音: ${cfg.models.tts.provider}`,
+          `### 当前流水线进度`,
+          activeLine,
+          hydrated.episodeLogText ? `### 历史剧集记录摘要\n${hydrated.episodeLogText.slice(0, 1200)}` : '',
+        ].filter(Boolean).join('\n\n')
+      } catch {
+        return ''
+      }
+    },
+  }), 'video-harness: system-prompt section')
+
+  if (config.autoStartReviewer) {
+    ctx.effect(() => {
+      void webReviewer.start().catch((err: unknown) => {
+        ctx.logger.warn(`video-harness: reviewer server port ${port} unavailable: ${String(err)}`)
+      })
+      return () => {
+        void webReviewer.stop()
+      }
+    })
+  }
+
+  // 1. Register bundled Video Skills (remotion-compose, video-auto-qc, script-continuity)
+  ctx.skills.registerProvider(() => ({
+    name: 'dsh-video-harness',
+    async list(options) {
+      const candidates: SkillCandidate[] = []
+      for (const skillName of SKILL_NAMES) {
+        const dir = join(skillsRoot, skillName)
+        const filePath = join(dir, 'SKILL.md')
+        try {
+          const raw = await readFile(filePath, { encoding: 'utf8', signal: options.signal })
+          const parsed = parseSkill(raw, filePath)
+          candidates.push({
+            name: skillName,
+            description: parsed.description,
+            invocation: { modelInvocable: true, userInvocable: true },
+            provider: 'dsh-video-harness',
+            source: 'bundled',
+            rank: BUNDLED_SKILL_RANK,
+            resourceBase: { kind: 'directory', path: dir.split(sep).join('/') },
+            locator: filePath,
+          })
+        } catch {
+          // Skip unavailable skill file
+        }
+      }
+      return { candidates, complete: true }
+    },
+    async get(candidate, options) {
+      const { rank: _rank, locator: _locator, ...summary } = candidate
+      const filePath = join(skillsRoot, candidate.name, 'SKILL.md')
+      const raw = await readFile(filePath, { encoding: 'utf8', signal: options.signal })
+      const parsed = parseSkill(raw, filePath)
+      return { ...summary, content: parsed.content }
+    },
+  }))
+
+  // 2. Register 8 native Video Harness tools
+  ctx.tools.register(defineTool({
+    name: 'video_project_context',
+    description: '读取指定视频项目的完整上下文（人物外观与参考图、配音参数、剧集历史、制作准则、绑定的粗剪/生图/视频模型与审核通道）。',
+    parameters: {
+      projectId: { type: 'string', description: `项目 ID（默认 ${defaultProject}）` },
+    },
+    output: jsonOutput,
+    isConcurrencySafe: () => true,
+    async execute({ projectId }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      return {
+        availableProjects: store.listProjects(),
+        providers: providers.listAll(),
+        reviewChannels: reviewGateway.listChannels(),
+        context: store.hydrateContext(pid),
+      } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_init_project',
+    description: '在聊天中直接把指定工作区初始化为视频项目（生成 .dsh-video/project.yaml、素材/角色设定/、首集 7 阶段仪表盘），并可一次性建好首批主角、场景素材与模型路由。',
+    parameters: {
+      workspaceDir: { type: 'string', required: true, description: '目标工作区绝对路径' },
+      name: { type: 'string', description: '视频项目名称' },
+      description: { type: 'string', description: '项目画风或定位简介' },
+      template: { type: 'string', enum: ['blank', 'tuantuan'], description: '模版：blank（空白）或 tuantuan（团团绘本科普模版）' },
+      initialEpisodeId: { type: 'string', description: '首集 ID，默认 ep01' },
+      imageGenProvider: { type: 'string', description: '首尾帧生图提供者，如 volc-seedream 或 manual-import' },
+      videoGenProvider: { type: 'string', description: '视频生成提供者，如 volc-seedance 或 manual-flow' },
+      initialCharacters: {
+        type: 'json',
+        description: '可选：首批角色/整体素材数组 [{ name, appearancePrompt, referenceImage }]',
+      },
+    },
+    output: jsonOutput,
+    async execute({ workspaceDir, name: projName, description, template, initialEpisodeId, imageGenProvider, videoGenProvider, initialCharacters }): Promise<JsonValue> {
+      const opts: Parameters<typeof store.initWorkspaceProject>[1] = {}
+      if (projName) opts.name = projName
+      if (description) opts.description = description
+      if (template === 'blank' || template === 'tuantuan') opts.template = template
+      if (initialEpisodeId) opts.initialEpisodeId = initialEpisodeId
+      if (imageGenProvider) opts.imageGenProvider = imageGenProvider
+      if (videoGenProvider) opts.videoGenProvider = videoGenProvider
+      if (Array.isArray(initialCharacters)) {
+        opts.initialCharacters = initialCharacters as unknown as Array<{ name: string; appearancePrompt: string; referenceImage?: string }>
+      }
+      const res = store.initWorkspaceProject(workspaceDir, opts)
+      ctx.emit('system-prompt/change')
+      webReviewer.broadcast({ type: 'workspace_updated', cwd: workspaceDir, projectId: res.config.id, episodeId: res.initialEpisode.episodeId, at: new Date().toISOString() })
+      return { ok: true, ...res } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_update_context',
+    description: '由智能体在制作过程中增量更新当前工作区的全局素材与上下文（新增/更新人物或场景参考图、配音设定、模型路由，或向剧集历史追加已定稿记录），保存至 <workspaceDir>/.dsh-video/project.yaml 并实时刷新全局 System Prompt。',
+    parameters: {
+      workspaceDir: { type: 'string', description: '工作区绝对路径（默认当前项目）' },
+      upsertCharacter: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true, description: '角色或场景素材名' },
+          displayName: { type: 'string' },
+          appearancePrompt: { type: 'string' },
+          addReferenceImages: { type: 'array', items: { type: 'string' }, description: '要追加的参考图路径' },
+          replaceReferenceImages: { type: 'array', items: { type: 'string' }, description: '可选：全量替换参考图路径' },
+        },
+      },
+      upsertVoice: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          role: { type: 'string', required: true },
+          provider: { type: 'string', enum: ['edge-tts', 'volc-tts'] },
+          voice: { type: 'string', required: true },
+          pitch: { type: 'string' },
+          rate: { type: 'string' },
+          samplePath: { type: 'string' },
+        },
+      },
+      updateModels: {
+        type: 'json',
+        description: '可选：部分更新 models（如 { videoGen: { provider: "volc-seedance", model: "doubao-seedance-2-5-flash-261115" } }）',
+      },
+      providerEnv: {
+        type: 'json',
+        description: '可选：将各多模态厂商 API Key / 环境变量安全写入该项目目录的 .env（如 { VOLC_ARK_API_KEY: "..." }）',
+      },
+      appendEpisodeLog: {
+        type: 'string',
+        description: '可选：向项目 episodeLogPath 末尾追加一行已定稿剧集记录',
+      },
+    },
+    output: jsonOutput,
+    async execute({ workspaceDir, upsertCharacter, upsertVoice, updateModels, providerEnv, appendEpisodeLog }): Promise<JsonValue> {
+      const target = workspaceDir || defaultProject
+      const cfg = store.loadProject(target)
+
+      if (upsertCharacter) {
+        const existing = cfg.characters[upsertCharacter.id]
+        const nextRefs = upsertCharacter.replaceReferenceImages
+          ?? Array.from(new Set([...(existing?.referenceImages ?? []), ...(upsertCharacter.addReferenceImages ?? [])]))
+        cfg.characters[upsertCharacter.id] = {
+          displayName: upsertCharacter.displayName || existing?.displayName || upsertCharacter.id,
+          appearancePrompt: upsertCharacter.appearancePrompt ?? existing?.appearancePrompt ?? '',
+          referenceImages: nextRefs,
+        }
+      }
+
+      if (upsertVoice) {
+        cfg.voices[upsertVoice.role] = {
+          provider: (upsertVoice.provider as 'edge-tts' | 'volc-tts' | undefined) || cfg.voices[upsertVoice.role]?.provider || 'edge-tts',
+          voice: upsertVoice.voice,
+          pitch: upsertVoice.pitch ?? cfg.voices[upsertVoice.role]?.pitch,
+          rate: upsertVoice.rate ?? cfg.voices[upsertVoice.role]?.rate,
+          samplePath: upsertVoice.samplePath ?? cfg.voices[upsertVoice.role]?.samplePath,
+        }
+      }
+
+      if (updateModels && typeof updateModels === 'object' && !Array.isArray(updateModels)) {
+        cfg.models = { ...cfg.models, ...(updateModels as Partial<typeof cfg.models>) }
+        cfg.modelsConfigured = true
+      }
+
+      const envKeysWritten: string[] = []
+      if (providerEnv && typeof providerEnv === 'object' && !Array.isArray(providerEnv)) {
+        const envPath = path.join(cfg.workspaceDir, '.env')
+        const existingLines = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8').split(/\r?\n/) : []
+        const envMap = new Map<string, string>()
+        for (const line of existingLines) {
+          const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/)
+          if (m && m[1]) envMap.set(m[1], m[2] ?? '')
+        }
+        for (const [k, v] of Object.entries(providerEnv as Record<string, unknown>)) {
+          if (/^[A-Z0-9_]+$/.test(k) && typeof v === 'string' && v.trim()) {
+            envMap.set(k, v.trim())
+            envKeysWritten.push(k)
+          }
+        }
+        if (envKeysWritten.length > 0) {
+          const out = Array.from(envMap.entries()).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
+          fs.writeFileSync(envPath, out, 'utf8')
+          cfg.modelsConfigured = true
+        }
+      }
+
+      const saved = store.saveProject(cfg, cfg.workspaceDir)
+
+      let logUpdated = false
+      if (appendEpisodeLog && cfg.episodeLogPath) {
+        const logPath = path.isAbsolute(cfg.episodeLogPath)
+          ? cfg.episodeLogPath
+          : path.resolve(cfg.workspaceDir, cfg.episodeLogPath)
+        fs.appendFileSync(logPath, `\n${appendEpisodeLog.trim()}`, 'utf8')
+        logUpdated = true
+      }
+
+      ctx.emit('system-prompt/change')
+      webReviewer.broadcast({ type: 'workspace_updated', cwd: saved.workspaceDir, projectId: saved.id, at: new Date().toISOString() })
+      return { ok: true, workspaceDir: saved.workspaceDir, logUpdated, config: saved } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_pipeline_status',
+    description: '查看或初始化某集的 7 阶段视频制作状态机（选题→梗概→粗剪→首尾帧→动画镜头→精剪→成片）。',
+    parameters: {
+      projectId: { type: 'string', description: `项目 ID（默认 ${defaultProject}）` },
+      episodeId: { type: 'string', required: true, description: '剧集 ID，例如 ep07' },
+      title: { type: 'string', description: '可选：新集标题' },
+    },
+    output: jsonOutput,
+    isConcurrencySafe: () => true,
+    async execute({ projectId, episodeId, title }): Promise<JsonValue> {
+      return store.loadOrCreateEpisode(projectId || defaultProject, episodeId, title) as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_stage_submit',
+    description: '提交当前阶段产物并触发人工审核卡点（推送企业微信/微信 Webhook、本地 Web 审核台与 DSH 对话）。',
+    parameters: {
+      projectId: { type: 'string' },
+      episodeId: { type: 'string', required: true },
+      stage: { type: 'string', required: true, enum: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'] },
+      summary: { type: 'string', required: true, description: '本阶段摘要，供审核人快速决策' },
+      artifacts: { type: 'array', required: true, items: { type: 'string' }, description: '产物路径列表' },
+      qcReport: { type: 'json', description: '可选：video_auto_qc 返回的质检报告' },
+      title: { type: 'string' },
+    },
+    output: jsonOutput,
+    async execute({ projectId, episodeId, stage, summary, artifacts, qcReport, title }): Promise<JsonValue> {
+      const res = await pipeline.submitStage({
+        projectId: projectId || defaultProject,
+        episodeId,
+        stage: stage as StageName,
+        summary,
+        artifacts,
+        qcReport: qcReport as unknown as AutoQcReport | undefined,
+        title,
+      })
+      return res as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_review_decide',
+    description: '记录人工审核结论（通过才进入下一阶段；未通过则可留在当前步返工，或通过 rollbackToStage 往回退到任意前置阶段并重置下游状态）。',
+    parameters: {
+      projectId: { type: 'string' },
+      episodeId: { type: 'string', required: true },
+      stage: { type: 'string', required: true, enum: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'] },
+      action: { type: 'string', required: true, enum: ['approve', 'reject'] },
+      feedback: { type: 'string' },
+      redoShotIds: { type: 'array', items: { type: 'string' } },
+      rollbackToStage: { type: 'string', enum: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'], description: '打回时可选回退到的前置阶段' },
+    },
+    output: jsonOutput,
+    async execute({ projectId, episodeId, stage, action, feedback, redoShotIds, rollbackToStage }): Promise<JsonValue> {
+      const st = pipeline.applyDecision({
+        projectId: projectId || defaultProject,
+        episodeId,
+        stage: stage as StageName,
+        action: action as 'approve' | 'reject',
+        reviewer: 'human',
+        channel: 'dsh-chat',
+        feedback,
+        redoShotIds,
+        rollbackToStage: rollbackToStage as StageName | undefined,
+        decidedAt: new Date().toISOString(),
+      })
+      webReviewer.broadcast({
+        type: 'review_decided',
+        projectId: projectId || defaultProject,
+        episodeId,
+        stage,
+        summary: action === 'approve' ? '审核已通过' : (feedback || '已打回返工'),
+        at: new Date().toISOString(),
+      })
+      return st as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_generate_tts',
+    description: '按项目角色配音表批量合成对白 WAV 并写出 dialogue.json 与 timing.json。',
+    parameters: {
+      projectId: { type: 'string' },
+      episodeId: { type: 'string', required: true },
+      dialogue: { type: 'json', required: true, description: '二维数组：[["豆豆","台词1"],["小禾","台词2"]]' },
+    },
+    output: jsonOutput,
+    async execute({ projectId, episodeId, dialogue }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      const project = store.loadProject(pid)
+      const state = store.loadOrCreateEpisode(pid, episodeId)
+      const tts = providers.getTTS(project.models.tts.provider)
+      const rows = dialogue as unknown as Array<[string, string]>
+      const timings: number[] = []
+      const wavPaths: string[] = []
+
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]
+        if (!row) continue
+        const [role, text] = row
+        const voice = project.voices[role]
+        if (!voice) throw new Error(`Voice config for role '${role}' missing in project '${pid}'`)
+        const outWav = path.join(state.episodeDir, 'audio', `${i}.wav`)
+        const res = await tts.synthesizeLine(text, voice, outWav)
+        timings.push(res.durationFrames)
+        wavPaths.push(res.wavPath)
+      }
+
+      const dialoguePath = path.join(state.episodeDir, 'dialogue.json')
+      const timingPath = path.join(state.episodeDir, 'timing.json')
+      fs.writeFileSync(dialoguePath, JSON.stringify(rows, null, 2), 'utf8')
+      fs.writeFileSync(timingPath, JSON.stringify(timings), 'utf8')
+      webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'roughcut', at: new Date().toISOString() })
+      return { dialoguePath, timingPath, timings, wavPaths } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_generate_keyframes',
+    description: '调用项目配置的 imageGen 模型（如火山方舟 Seedream 或 manual-import）生成严格锁定角色参考图的首尾帧。',
+    parameters: {
+      projectId: { type: 'string' },
+      episodeId: { type: 'string', required: true },
+      shots: { type: 'json', required: true, description: 'ShotSpec 数组' },
+    },
+    output: jsonOutput,
+    async execute({ projectId, episodeId, shots }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      const project = store.loadProject(pid)
+      const state = store.loadOrCreateEpisode(pid, episodeId)
+      const imgProvider = providers.getImage(project.models.imageGen.provider)
+      const allRefs = Object.values(project.characters).flatMap((c) => c.referenceImages)
+      const list = shots as unknown as ShotSpec[]
+      const results: Array<{ shotId: string; start?: string | undefined; end?: string | undefined }> = []
+
+      for (const shot of list) {
+        if (shot.type !== 'story') continue
+        const startPath = path.join(state.episodeDir, 'keyframes', `${shot.id}_start.png`)
+        const endPath = path.join(state.episodeDir, 'keyframes', `${shot.id}_end.png`)
+        if (shot.imagePromptStart) {
+          await imgProvider.generate({
+            prompt: shot.imagePromptStart,
+            refImages: allRefs,
+            aspectRatio: '16:9',
+            outputPath: startPath,
+            model: project.models.imageGen,
+          })
+          shot.startFramePath = startPath
+        }
+        if (shot.imagePromptEnd) {
+          await imgProvider.generate({
+            prompt: shot.imagePromptEnd,
+            refImages: allRefs,
+            lockedFrame: shot.startFramePath,
+            aspectRatio: '16:9',
+            outputPath: endPath,
+            model: project.models.imageGen,
+          })
+          shot.endFramePath = endPath
+        }
+        shot.status = 'keyframes_ready'
+        results.push({ shotId: shot.id, start: shot.startFramePath, end: shot.endFramePath })
+      }
+      state.shots = list
+      store.saveEpisode(state)
+      webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'storyboard', at: new Date().toISOString() })
+      return { results } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_generate_clips',
+    description: '调用项目配置的 videoGen 模型（如火山方舟 Seedance 或 manual-flow）批量或按 shotIds 单镜生成真动画 MP4。',
+    parameters: {
+      projectId: { type: 'string' },
+      episodeId: { type: 'string', required: true },
+      action: { type: 'string', required: true, enum: ['submit', 'poll'] },
+      shotIds: { type: 'array', items: { type: 'string' } },
+    },
+    output: jsonOutput,
+    async execute({ projectId, episodeId, action, shotIds }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      const project = store.loadProject(pid)
+      const state = store.loadOrCreateEpisode(pid, episodeId)
+      const vidProvider = providers.getVideo(project.models.videoGen.provider)
+      const filter = shotIds ? new Set(shotIds) : null
+      const outputs: unknown[] = []
+
+      for (const shot of state.shots) {
+        if (shot.type !== 'story') continue
+        if (filter && !filter.has(shot.id)) continue
+        const outMp4 = path.join(state.episodeDir, 'clips', `${shot.id}.mp4`)
+
+        if (action === 'submit') {
+          if (!shot.startFramePath || !shot.videoPrompt) {
+            outputs.push({ shotId: shot.id, error: 'Missing startFramePath or videoPrompt' })
+            continue
+          }
+          const sub = await vidProvider.submit({
+            prompt: shot.videoPrompt,
+            firstFrame: shot.startFramePath,
+            lastFrame: shot.endFramePath,
+            durationSec: shot.durationSec,
+            outputPath: outMp4,
+            model: project.models.videoGen,
+          })
+          shot.taskId = sub.taskId
+          shot.clipPath = outMp4
+          shot.status = 'generating'
+          outputs.push({ shotId: shot.id, ...sub })
+        } else {
+          if (!shot.taskId) continue
+          const polled = await vidProvider.poll(shot.taskId, outMp4, project.models.videoGen)
+          if (polled.status === 'succeeded') shot.status = 'ready'
+          outputs.push({ shotId: shot.id, ...polled })
+        }
+      }
+      store.saveEpisode(state)
+      webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'clips', at: new Date().toISOString() })
+      return { outputs } as unknown as JsonValue
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_auto_qc',
+    description: '视频机器质检：检查 MP4 文件完整性、时长、帧率与音视频轨道，返回结构化质检报告。',
+    parameters: {
+      videoPath: { type: 'string', required: true, description: '待检 MP4 路径' },
+    },
+    output: jsonOutput,
+    isConcurrencySafe: () => true,
+    async execute({ videoPath }): Promise<JsonValue> {
+      const issues: AutoQcReport['issues'] = []
+      if (!fs.existsSync(videoPath)) {
+        return {
+          passed: false,
+          checkedAt: new Date().toISOString(),
+          videoPath,
+          issues: [{ severity: 'error', code: 'FILE_MISSING', message: `File not found: ${videoPath}` }],
+        } as unknown as JsonValue
+      }
+      const stat = fs.statSync(videoPath)
+      if (stat.size < 10_000) {
+        issues.push({ severity: 'error', code: 'FILE_TOO_SMALL', message: `Video size only ${stat.size} bytes` })
+      }
+      let durationSec: number | undefined
+      let fps: number | undefined
+      let frameCount: number | undefined
+      try {
+        const { stdout } = await execFileAsync('ffprobe', [
+          '-v', 'quiet', '-print_format', 'json', '-show_streams', '-show_format', videoPath,
+        ])
+        const parsed = JSON.parse(stdout) as {
+          format?: { duration?: string }
+          streams?: Array<{ codec_type?: string; r_frame_rate?: string; nb_frames?: string }>
+        }
+        durationSec = parsed.format?.duration ? Number(parsed.format.duration) : undefined
+        const vStream = parsed.streams?.find((s) => s.codec_type === 'video')
+        const aStream = parsed.streams?.find((s) => s.codec_type === 'audio')
+        if (!vStream) issues.push({ severity: 'error', code: 'NO_VIDEO_STREAM', message: 'No video stream detected' })
+        if (!aStream) issues.push({ severity: 'warning', code: 'NO_AUDIO_STREAM', message: 'No audio stream detected' })
+        if (vStream?.r_frame_rate?.includes('/')) {
+          const [num, den] = vStream.r_frame_rate.split('/').map(Number)
+          if (num && den) fps = Number((num / den).toFixed(2))
+        }
+        if (vStream?.nb_frames) frameCount = Number(vStream.nb_frames)
+      } catch {
+        issues.push({ severity: 'warning', code: 'FFPROBE_UNAVAILABLE', message: 'ffprobe not found in PATH' })
+      }
+      return {
+        passed: !issues.some((i) => i.severity === 'error'),
+        checkedAt: new Date().toISOString(),
+        videoPath,
+        durationSec,
+        fps,
+        frameCount,
+        issues,
+      } as unknown as JsonValue
+    },
+  }))
+}

@@ -1,0 +1,91 @@
+id: tuantuan
+name: 团团 AI 科普系列
+description: 暖色彩铅绘本风儿童向 AI 科普动画，主角为小禾、豆豆与比熊小狗团团。
+workspaceDir: /Users/choulu/Documents/自媒体
+guidelinesPath: /Users/choulu/Documents/自媒体/视频制作准则.txt
+episodeLogPath: /Users/choulu/Documents/自媒体/团团剧集记录.txt
+remotionTemplateDir: /Users/choulu/Documents/自媒体/tuantuan-ep06
+
+characters:
+  豆豆:
+    displayName: 豆豆
+    appearancePrompt: >-
+      chubby toddler boy, bright yellow knit bear-ear beanie with yellow chin tie and pom-pom,
+      yellow short-sleeve shirt, cream ribbed overalls with red/navy/green/light-blue horizontal belly stripes,
+      red-and-white striped socks with navy cuffs and yellow pom-poms
+    referenceImages:
+      - /Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/refs/豆豆_标准.jpg
+      - /Users/choulu/Documents/自媒体/素材/角色设定/三人同框.png
+  小禾:
+    displayName: 小禾
+    appearancePrompt: >-
+      chubby toddler girl, dark brown bob hair with bangs and two tiny symmetric sprout cowlicks on top,
+      yellow oval hairclip on left side, coral-orange knit sweater with ribbed cuffs,
+      cream puffy overalls with yellow button, green-and-white striped socks and beige soft shoes
+    referenceImages:
+      - /Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/refs/小禾_标准.jpg
+      - /Users/choulu/Documents/自媒体/素材/角色设定/三人同框.png
+  团团:
+    displayName: 团团
+    appearancePrompt: >-
+      fluffy cream curly bichon puppy, round dark eyes, cute pink tongue,
+      floppy ears, curly tail, teal leather collar with gold buckle
+    referenceImages:
+      - /Users/choulu/Documents/自媒体/tuantuan-ep06/flow-pairs/refs/团团_标准.jpg
+      - /Users/choulu/Documents/自媒体/素材/角色设定/三人同框.png
+
+voices:
+  小禾:
+    provider: edge-tts
+    voice: zh-CN-XiaoyiNeural
+    pitch: "+4Hz"
+    rate: "-2%"
+    samplePath: /Users/choulu/Documents/自媒体/素材/角色设定/配音样带/小禾.wav
+  豆豆:
+    provider: edge-tts
+    voice: zh-CN-YunxiaNeural
+    pitch: "+8Hz"
+    rate: "+0%"
+    samplePath: /Users/choulu/Documents/自媒体/素材/角色设定/配音样带/豆豆.wav
+
+models:
+  scriptLLM:
+    provider: deepseek
+    model: deepseek-chat
+  roughcut:
+    provider: remotion-animatic
+    model: remotion-4
+    options:
+      fps: 24
+      width: 1280
+      height: 720
+  imageGen:
+    provider: volc-seedream
+    model: doubao-seedream-5-0-pro-260628
+    options:
+      size: 1280x720
+  videoGen:
+    # 火山方舟开通 Seedance 后可直接用 volc-seedance；未开通时可切换为 manual-flow 导出首尾帧去 Google Flow
+    provider: volc-seedance
+    model: doubao-seedance-2-5-flash-261115
+    options:
+      resolution: 720p
+      aspectRatio: "16:9"
+  tts:
+    provider: edge-tts
+    model: neural-zh-cn
+
+review:
+  channels:
+    - wechat-wecom
+    - local-web
+    - dsh-chat
+  gates:
+    - topic
+    - outline
+    - roughcut
+    - storyboard
+    - clips
+    - assembly
+    - final
+  autoQcBeforeReview: true
