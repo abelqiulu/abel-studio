@@ -75,6 +75,46 @@ const jsonOutput = {
   render: (_args: unknown, value: JsonValue) => [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
 }
 
+const MAX_GLOBAL_REF_IMAGES = 4
+
+function archiveReferenceImages(
+  workspaceDir: string,
+  subdir: string,
+  assetId: string,
+  existing: string[],
+  added: string[],
+): string[] {
+  const archiveDir = path.join(workspaceDir, '素材', subdir)
+  const resolvedArchiveDir = path.resolve(archiveDir)
+  const safeId = assetId.replace(/[/\\:*?"<>|\s]+/g, '_')
+  const merged = [...existing]
+  const seen = new Set(merged.map(p => path.resolve(p)))
+
+  for (const raw of added) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const resolvedSrc = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(workspaceDir, trimmed)
+    let targetPath = resolvedSrc
+    const insideArchive = resolvedSrc.startsWith(`${resolvedArchiveDir}${path.sep}`)
+    if (!insideArchive && fs.existsSync(resolvedSrc)) {
+      fs.mkdirSync(archiveDir, { recursive: true })
+      const base = path.basename(resolvedSrc)
+      const destName = base.startsWith(`${safeId}_`) ? base : `${safeId}_${base}`
+      const destPath = path.join(archiveDir, destName)
+      if (path.resolve(destPath) !== resolvedSrc) {
+        fs.copyFileSync(resolvedSrc, destPath)
+      }
+      targetPath = destPath
+    }
+    const key = path.resolve(targetPath)
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(targetPath)
+    }
+  }
+  return merged.slice(0, MAX_GLOBAL_REF_IMAGES)
+}
+
 export function apply(ctx: Context, config: ResolvedConfig): void {
   const projectsRoot = config.projectsRoot
     ?? fileURLToPath(new URL('../assets/projects/', import.meta.url))
@@ -113,6 +153,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         const charLines = Object.entries(cfg.characters)
           .map(([k, c]) => `- **${k}**: ${c.appearancePrompt}\n  参考图: ${c.referenceImages.join(', ')}`)
           .join('\n')
+        const sceneLines = Object.entries(cfg.scenes ?? {})
+          .map(([k, s]) => {
+            const tag = s.kind ? `[${s.kind}] ` : ''
+            return `- **${k}** (${tag}${s.displayName}): ${s.visualPrompt}\n  参考图: ${s.referenceImages.join(', ')}`
+          })
+          .join('\n')
         const voiceLines = Object.entries(cfg.voices)
           .map(([k, v]) => `- **${k}**: ${v.provider} / ${v.voice} (pitch=${v.pitch ?? '0'}, rate=${v.rate ?? '0'})`)
           .join('\n')
@@ -129,8 +175,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             '2. 只要 `video_stage_submit` 返回 `waiting_review`（或 `STOP_AND_WAIT_FOR_HUMAN_REVIEW`），**必须立刻停止后续工具调用并结束本轮回复**，简洁汇报产物，等待用户在右侧「视频工作台」点击「审核通过，走下一步」或「打回重做」。',
             '3. 在人工审核通过前，**严禁**提前执行下一阶段任务（脚本/配音/生图/生视频/渲染）、**严禁**轮询 `video_pipeline_status`、**严禁**代替用户调用 `video_review_decide`。',
           ].join('\n'),
+          [
+            '### 每集资产自动沉淀规则',
+            '1. **④ 首尾帧审核通过后**：若本集过审首尾帧中出现**新角色**或**可复用常驻场景/风格**，'
+              + '调用 `video_update_context`（`upsertCharacter` / `upsertScene`）沉淀到全局（老角色已锁定设定默认不覆盖）。',
+            '2. **⑦ 成片交付阶段**：提交 `final` 前调用 `video_update_context` 的 `appendEpisodeLog` '
+              + '记录本集摘要、知识点与下集悬念，并补齐本集确认的新角色/新场景/新音色。',
+          ].join('\n'),
           '### 人物形象与整体素材',
-          charLines,
+          charLines || '- 暂无全局角色（可在 ④ 首尾帧过审后自动沉淀）',
+          sceneLines ? `### 常驻场景与整体风格素材\n${sceneLines}` : '',
           '### 配音设定',
           voiceLines,
           '### 模型路由',
@@ -265,10 +319,22 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         type: 'object',
         additionalProperties: false,
         properties: {
-          id: { type: 'string', required: true, description: '角色或场景素材名' },
+          id: { type: 'string', required: true, description: '角色 ID/名称' },
           displayName: { type: 'string' },
           appearancePrompt: { type: 'string' },
-          addReferenceImages: { type: 'array', items: { type: 'string' }, description: '要追加的参考图路径' },
+          addReferenceImages: { type: 'array', items: { type: 'string' }, description: '要追加并归档到 素材/角色设定/ 的参考图路径' },
+          replaceReferenceImages: { type: 'array', items: { type: 'string' }, description: '可选：全量替换参考图路径' },
+        },
+      },
+      upsertScene: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true, description: '常驻场景 / 道具 / 风格素材 ID' },
+          displayName: { type: 'string' },
+          visualPrompt: { type: 'string', description: '固定场景/风格视觉提示词' },
+          kind: { type: 'string', enum: ['scene', 'prop', 'style'] },
+          addReferenceImages: { type: 'array', items: { type: 'string' }, description: '要追加并归档到 素材/场景素材/ 的参考图路径' },
           replaceReferenceImages: { type: 'array', items: { type: 'string' }, description: '可选：全量替换参考图路径' },
         },
       },
@@ -298,19 +364,55 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
     },
     output: jsonOutput,
-    async execute({ workspaceDir, upsertCharacter, upsertVoice, updateModels, providerEnv, appendEpisodeLog }): Promise<JsonValue> {
+    async execute({
+      workspaceDir,
+      upsertCharacter,
+      upsertScene,
+      upsertVoice,
+      updateModels,
+      providerEnv,
+      appendEpisodeLog,
+    }): Promise<JsonValue> {
       const target = workspaceDir || defaultProject
       const cfg = store.loadProject(target)
 
       if (upsertCharacter) {
         const existing = cfg.characters[upsertCharacter.id]
         const nextRefs = upsertCharacter.replaceReferenceImages
-          ?? Array.from(new Set([...(existing?.referenceImages ?? []), ...(upsertCharacter.addReferenceImages ?? [])]))
+          ? archiveReferenceImages(cfg.workspaceDir, '角色设定', upsertCharacter.id, [], upsertCharacter.replaceReferenceImages)
+          : archiveReferenceImages(
+            cfg.workspaceDir,
+            '角色设定',
+            upsertCharacter.id,
+            existing?.referenceImages ?? [],
+            upsertCharacter.addReferenceImages ?? [],
+          )
         cfg.characters[upsertCharacter.id] = {
           displayName: upsertCharacter.displayName || existing?.displayName || upsertCharacter.id,
           appearancePrompt: upsertCharacter.appearancePrompt ?? existing?.appearancePrompt ?? '',
           referenceImages: nextRefs,
         }
+      }
+
+      if (upsertScene) {
+        const scenes = cfg.scenes ?? {}
+        const existing = scenes[upsertScene.id]
+        const nextRefs = upsertScene.replaceReferenceImages
+          ? archiveReferenceImages(cfg.workspaceDir, '场景素材', upsertScene.id, [], upsertScene.replaceReferenceImages)
+          : archiveReferenceImages(
+            cfg.workspaceDir,
+            '场景素材',
+            upsertScene.id,
+            existing?.referenceImages ?? [],
+            upsertScene.addReferenceImages ?? [],
+          )
+        scenes[upsertScene.id] = {
+          displayName: upsertScene.displayName || existing?.displayName || upsertScene.id,
+          visualPrompt: upsertScene.visualPrompt ?? existing?.visualPrompt ?? '',
+          kind: (upsertScene.kind as 'scene' | 'prop' | 'style' | undefined) ?? existing?.kind ?? 'scene',
+          referenceImages: nextRefs,
+        }
+        cfg.scenes = scenes
       }
 
       if (upsertVoice) {
@@ -350,16 +452,21 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         }
       }
 
-      const saved = store.saveProject(cfg, cfg.workspaceDir)
-
       let logUpdated = false
-      if (appendEpisodeLog && cfg.episodeLogPath) {
+      if (appendEpisodeLog && appendEpisodeLog.trim()) {
+        if (!cfg.episodeLogPath) {
+          cfg.episodeLogPath = path.join(cfg.workspaceDir, '.dsh-video', 'episode-log.md')
+        }
         const logPath = path.isAbsolute(cfg.episodeLogPath)
           ? cfg.episodeLogPath
           : path.resolve(cfg.workspaceDir, cfg.episodeLogPath)
-        fs.appendFileSync(logPath, `\n${appendEpisodeLog.trim()}`, 'utf8')
+        fs.mkdirSync(path.dirname(logPath), { recursive: true })
+        const prefix = fs.existsSync(logPath) && fs.statSync(logPath).size > 0 ? '\n' : ''
+        fs.appendFileSync(logPath, `${prefix}${appendEpisodeLog.trim()}\n`, 'utf8')
         logUpdated = true
       }
+
+      const saved = store.saveProject(cfg, cfg.workspaceDir)
 
       ctx.emit('system-prompt/change')
       webReviewer.broadcast({ type: 'workspace_updated', cwd: saved.workspaceDir, projectId: saved.id, at: new Date().toISOString() })

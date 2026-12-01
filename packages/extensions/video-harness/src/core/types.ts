@@ -43,6 +43,13 @@ export interface CharacterSpec {
   referenceImages: string[]
 }
 
+export interface SceneAssetSpec {
+  displayName: string
+  visualPrompt: string
+  referenceImages: string[]
+  kind?: 'scene' | 'prop' | 'style' | undefined
+}
+
 export interface VoiceSpec {
   provider: 'edge-tts' | 'volc-tts'
   voice: string
@@ -66,6 +73,7 @@ export interface VideoProjectConfig {
   episodeLogPath?: string
   remotionTemplateDir?: string
   characters: Record<string, CharacterSpec>
+  scenes?: Record<string, SceneAssetSpec> | undefined
   voices: Record<string, VoiceSpec>
   modelsConfigured?: boolean | undefined
   models: {

@@ -21,6 +21,13 @@ interface CharacterSpec {
   referenceImages: string[]
 }
 
+interface SceneAssetSpec {
+  displayName: string
+  visualPrompt: string
+  referenceImages: string[]
+  kind?: 'scene' | 'prop' | 'style'
+}
+
 interface VoiceSpec {
   provider: string
   voice: string
@@ -42,6 +49,7 @@ interface ProjectConfig {
   guidelinesPath?: string
   episodeLogPath?: string
   characters: Record<string, CharacterSpec>
+  scenes?: Record<string, SceneAssetSpec>
   voices: Record<string, VoiceSpec>
   modelsConfigured?: boolean
   models: {
@@ -181,6 +189,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const [inspectStage, setInspectStage] = useState<string>('')
   const [newEpId, setNewEpId] = useState('')
   const [newCharName, setNewCharName] = useState('')
+  const [newSceneName, setNewSceneName] = useState('')
   const [feedback, setFeedback] = useState('')
   const [redoShots, setRedoShots] = useState<string[]>([])
   const [rollbackTo, setRollbackTo] = useState<string>('')
@@ -322,6 +331,19 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
     setNewCharName('')
   }
 
+  const addScene = () => {
+    if (!config || !newSceneName.trim()) return
+    const key = newSceneName.trim()
+    setConfig({
+      ...config,
+      scenes: {
+        ...(config.scenes ?? {}),
+        [key]: { displayName: key, visualPrompt: '', referenceImages: [], kind: 'scene' },
+      },
+    })
+    setNewSceneName('')
+  }
+
   const initVideoProject = async () => {
     if (!workspaceCwd) return
     setStatusMsg('正在初始化视频项目、素材目录与默认仪表盘...')
@@ -390,11 +412,19 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
     const isFinalApproved = action === 'approve' && targetStage === 'final'
 
     if (data.ok && !isFinalApproved) {
+      const distillHint = action === 'approve' && targetStage === 'storyboard'
+        ? '在开始生成动画前，如本集过审首尾帧中出现了新角色或可复用的常驻场景/风格，'
+          + '请先调用 video_update_context（upsertCharacter / upsertScene）沉淀到全局资产（不要覆盖老角色锁定人设）。'
+        : action === 'approve' && nextStage === 'final'
+          ? '在提交成片交付（final）前，请先调用 video_update_context：通过 appendEpisodeLog 沉淀本集摘要、知识点与下集悬念，'
+            + '并补齐本集确认的新角色/新场景/新音色。'
+          : ''
       const promptText = action === 'approve'
         ? [
           `我已在右侧视频工作台审核通过「${ep.episodeId}」的「${stageLabel}」阶段。`,
           submittedFeedback ? `审核备注：${submittedFeedback}` : '',
           `流水线已推进至「${nextStageLabel}」（${nextStage}）阶段。`,
+          distillHint,
           `请现在只执行「${nextStageLabel}」阶段的工作，完成后调用 video_stage_submit 提交审核，并立刻停下来等我审核确认。`,
         ].filter(Boolean).join('\n')
         : [
@@ -1003,12 +1033,104 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
             ))}
             <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
               <input
-                placeholder="新增角色或场景素材名..."
+                placeholder="新增角色名..."
                 value={newCharName}
                 onChange={e => setNewCharName(e.target.value)}
                 style={inputStyle}
               />
               <button type="button" style={btnStyle(false)} onClick={addCharacter}>+ 新增</button>
+            </div>
+          </div>
+
+          <div style={cardStyle}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>🏞️ 常驻场景与整体风格素材（每集自动沉淀）</div>
+            <div style={{ fontSize: 11, opacity: 0.72, marginBottom: 8 }}>
+              ④ 首尾帧过审与 ⑦ 成片交付时会自动归档新角色/新场景至此，并实时注入 DSH 全局 Prompt。
+            </div>
+            {Object.entries(config.scenes ?? {}).length === 0 && (
+              <div style={{ fontSize: 12, opacity: 0.65, padding: '4px 0' }}>
+                暂无常驻场景素材（可手动新增，或等首尾帧过审后由 Agent 自动沉淀）。
+              </div>
+            )}
+            {Object.entries(config.scenes ?? {}).map(([key, sc]) => (
+              <div key={key} style={{ borderTop: '1px solid rgba(128,128,128,0.18)', paddingTop: 10, marginTop: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span style={{ fontWeight: 600 }}>{sc.displayName}</span>
+                  <button
+                    type="button"
+                    style={{ ...btnStyle(false), padding: '2px 8px', fontSize: 11 }}
+                    onClick={() => {
+                      const next = Object.fromEntries(
+                        Object.entries(config.scenes ?? {}).filter(([k]) => k !== key),
+                      )
+                      setConfig({ ...config, scenes: next })
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+                {sc.referenceImages.length > 0 && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                    {sc.referenceImages.map(imgPath => (
+                      <img
+                        key={imgPath}
+                        src={`${API_BASE}/media?path=${encodeURIComponent(imgPath)}`}
+                        alt={key}
+                        title={imgPath}
+                        style={{
+                          width: 96,
+                          height: 54,
+                          objectFit: 'cover',
+                          borderRadius: 6,
+                          border: '1px solid rgba(128,128,128,0.3)',
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+                <div style={{ fontSize: 11, opacity: 0.75, marginBottom: 4 }}>场景 / 风格提示词（Prompt）：</div>
+                <textarea
+                  value={sc.visualPrompt}
+                  rows={2}
+                  style={inputStyle}
+                  onChange={e =>
+                    setConfig({
+                      ...config,
+                      scenes: {
+                        ...(config.scenes ?? {}),
+                        [key]: { ...sc, visualPrompt: e.target.value },
+                      },
+                    })
+                  }
+                />
+                <div style={{ fontSize: 11, opacity: 0.75, margin: '6px 0 4px' }}>参考图绝对路径（每行一条，最多 4 张）：</div>
+                <textarea
+                  value={sc.referenceImages.join('\n')}
+                  rows={2}
+                  style={inputStyle}
+                  onChange={e =>
+                    setConfig({
+                      ...config,
+                      scenes: {
+                        ...(config.scenes ?? {}),
+                        [key]: {
+                          ...sc,
+                          referenceImages: e.target.value.split('\n').map(s => s.trim()).filter(Boolean),
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+              <input
+                placeholder="新增常驻场景或风格名（如：客厅、绘本总画风）..."
+                value={newSceneName}
+                onChange={e => setNewSceneName(e.target.value)}
+                style={inputStyle}
+              />
+              <button type="button" style={btnStyle(false)} onClick={addScene}>+ 新增</button>
             </div>
           </div>
 
