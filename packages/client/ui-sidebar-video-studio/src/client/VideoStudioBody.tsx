@@ -1,5 +1,5 @@
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 
@@ -199,6 +199,68 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const [statusMsg, setStatusMsg] = useState('')
   const [sseConnected, setSseConnected] = useState(false)
   const [liveAlert, setLiveAlert] = useState<LiveAlert | null>(null)
+  const [previewLoadingRole, setPreviewLoadingRole] = useState<string | null>(null)
+  const [playingRole, setPlayingRole] = useState<string | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const audioUrlRef = useRef<string | null>(null)
+
+  const stopVoicePreview = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current = null
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current)
+      audioUrlRef.current = null
+    }
+    setPlayingRole(null)
+  }, [])
+
+  useEffect(() => () => { stopVoicePreview() }, [stopVoicePreview])
+
+  const previewVoice = useCallback(async (role: string, spec: VoiceSpec) => {
+    if (playingRole === role) {
+      stopVoicePreview()
+      return
+    }
+    stopVoicePreview()
+    setPreviewLoadingRole(role)
+    try {
+      const res = await fetch(`${API_BASE}/api/tts/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role,
+          voice: spec.voice,
+          pitch: spec.pitch || '+0Hz',
+          rate: spec.rate || '+0%',
+          samplePath: spec.samplePath,
+        }),
+      })
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string }
+        setStatusMsg(`❌ 试听合成失败：${err.error || `HTTP ${res.status}`}`)
+        return
+      }
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      audioUrlRef.current = objectUrl
+      const audio = new Audio(objectUrl)
+      audioRef.current = audio
+      audio.onended = () => { stopVoicePreview() }
+      audio.onerror = () => {
+        stopVoicePreview()
+        setStatusMsg('❌ 音频播放失败')
+      }
+      setPlayingRole(role)
+      await audio.play()
+    } catch (e) {
+      setStatusMsg(`❌ 试听失败：${String(e)}`)
+      stopVoicePreview()
+    } finally {
+      setPreviewLoadingRole(null)
+    }
+  }, [playingRole, stopVoicePreview])
 
   const loadAll = useCallback(async (cwd: string) => {
     if (!cwd) {
@@ -1067,7 +1129,27 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
       {tab === 'context' && config && (
         <div>
           <div style={cardStyle}>
-            <div style={{ fontWeight: 700, marginBottom: 8 }}>🎨 人物形象与整体素材（自动注入 DSH 全局 Prompt）</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontWeight: 700 }}>🎨 人物形象与整体素材（自动注入 DSH 全局 Prompt）</div>
+              <button
+                type="button"
+                style={{ ...btnStyle(false), fontSize: 11, padding: '3px 8px' }}
+                onClick={() => {
+                  const promptText = [
+                    `请通过简洁的对话一步步帮我配置或更新「${config.name}」（${workspaceCwd}）的全局素材上下文，最后调用 video_update_context 帮我保存：`,
+                    '1. 人物形象（角色名、固定外观 Prompt、参考图路径）',
+                    '2. 常驻场景与整体风格素材（常驻场景/画风 Prompt、参考图路径）',
+                    '3. 角色配音设定（Edge-TTS 音色、音高、语速）',
+                    '4. 如当前工作区已有历史剧集素材，可先帮我自动整理沉淀',
+                  ].join('\n')
+                  window.dispatchEvent(new CustomEvent('abel-vsh:send-session-prompt', {
+                    detail: { sessionId, text: promptText },
+                  }))
+                }}
+              >
+                💬 对话式配置素材
+              </button>
+            </div>
             {Object.entries(config.characters).map(([key, char]) => (
               <div key={key} style={{ borderTop: '1px solid rgba(128,128,128,0.18)', paddingTop: 10, marginTop: 10 }}>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{char.displayName}</div>
@@ -1223,29 +1305,49 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           </div>
 
           <div style={cardStyle}>
-            <div style={{ fontWeight: 700, marginBottom: 8 }}>🎙️ 角色配音设定</div>
-            {Object.entries(config.voices).map(([role, v]) => (
-              <div key={role} style={{ display: 'grid', gridTemplateColumns: '64px 1fr 70px 64px', gap: 6, marginBottom: 6, alignItems: 'center' }}>
-                <span style={{ fontWeight: 600 }}>{role}</span>
-                <input
-                  value={v.voice}
-                  style={inputStyle}
-                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, voice: e.target.value } } })}
-                />
-                <input
-                  value={v.pitch || ''}
-                  placeholder="音高"
-                  style={inputStyle}
-                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, pitch: e.target.value } } })}
-                />
-                <input
-                  value={v.rate || ''}
-                  placeholder="语速"
-                  style={inputStyle}
-                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, rate: e.target.value } } })}
-                />
-              </div>
-            ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 8 }}>
+              <div style={{ fontWeight: 700 }}>🎙️ 角色配音设定</div>
+              <span style={{ fontSize: 11, opacity: 0.6 }}>调整音色/音高/语速后可直接点试听</span>
+            </div>
+            {Object.entries(config.voices).map(([role, v]) => {
+              const isLoading = previewLoadingRole === role
+              const isPlaying = playingRole === role
+              return (
+                <div
+                  key={role}
+                  style={{ display: 'grid', gridTemplateColumns: '56px 1fr 66px 60px auto', gap: 6, marginBottom: 6, alignItems: 'center' }}
+                >
+                  <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={role}>
+                    {role}
+                  </span>
+                  <input
+                    value={v.voice}
+                    style={inputStyle}
+                    onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, voice: e.target.value } } })}
+                  />
+                  <input
+                    value={v.pitch || ''}
+                    placeholder="音高"
+                    style={inputStyle}
+                    onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, pitch: e.target.value } } })}
+                  />
+                  <input
+                    value={v.rate || ''}
+                    placeholder="语速"
+                    style={inputStyle}
+                    onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, rate: e.target.value } } })}
+                  />
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    style={{ ...btnStyle(isPlaying), padding: '5px 9px', fontSize: 11 }}
+                    onClick={() => void previewVoice(role, v)}
+                  >
+                    {isLoading ? '⏳ 合成中' : isPlaying ? '⏹ 停止' : '▶ 试听'}
+                  </button>
+                </div>
+              )
+            })}
           </div>
 
           <button type="button" style={{ ...btnStyle(true), width: '100%', padding: '10px 14px' }} onClick={() => void saveConfig()}>
