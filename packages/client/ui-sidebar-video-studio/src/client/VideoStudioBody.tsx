@@ -640,56 +640,109 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
 
           {currentEpisode && (
             <>
-              {/* KPI Overview Strip */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
-                <div style={{ ...cardStyle, marginBottom: 0, textAlign: 'center', padding: 10 }}>
-                  <div style={{ fontSize: 11, opacity: 0.7 }}>阶段完成度</div>
-                  <div style={{ fontSize: 18, fontWeight: 800, color: '#407560' }}>{approvedCount} / 7</div>
+              {/* Compact KPI Overview Strip */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
+                <div style={{ ...cardStyle, marginBottom: 0, padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11, opacity: 0.68 }}>阶段进度</span>
+                  <span style={{ fontSize: 15, fontWeight: 700, color: '#407560' }}>{approvedCount} / 7</span>
                 </div>
-                <div style={{ ...cardStyle, marginBottom: 0, textAlign: 'center', padding: 10 }}>
-                  <div style={{ fontSize: 11, opacity: 0.7 }}>镜头动画就绪</div>
-                  <div style={{ fontSize: 18, fontWeight: 800 }}>{readyShots} / {currentEpisode.shots.length}</div>
+                <div style={{ ...cardStyle, marginBottom: 0, padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11, opacity: 0.68 }}>动画镜头</span>
+                  <span style={{ fontSize: 15, fontWeight: 700 }}>
+                    {currentEpisode.shots.length > 0 ? `${readyShots} / ${currentEpisode.shots.length}` : '待分镜'}
+                  </span>
                 </div>
-                <div style={{ ...cardStyle, marginBottom: 0, textAlign: 'center', padding: 10 }}>
-                  <div style={{ fontSize: 11, opacity: 0.7 }}>沉淀中间产物</div>
-                  <div style={{ fontSize: 18, fontWeight: 800 }}>{totalArtifacts} 份</div>
+                <div style={{ ...cardStyle, marginBottom: 0, padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11, opacity: 0.68 }}>中间产物</span>
+                  <span style={{ fontSize: 15, fontWeight: 700 }}>{totalArtifacts} 份</span>
                 </div>
               </div>
 
-              {/* Clickable 7-Stage Progress Timeline */}
+              {/* Clickable 7-Stage Single-Row Progress Timeline */}
               <div style={cardStyle}>
-                <div style={{ fontWeight: 700, marginBottom: 8 }}>
-                  {currentEpisode.episodeId} · {currentEpisode.title || '未命名'}（点击任意步骤查看中间结果）
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'baseline',
+                    gap: 8,
+                    marginBottom: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>
+                    {currentEpisode.episodeId} · {currentEpisode.title || '未命名'}
+                  </div>
+                  <div style={{ fontSize: 11, opacity: 0.55 }}>点击任意阶段查看产物</div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 6 }}>
-                  {STAGES.map((s) => {
-                    const rec = currentEpisode.stages[s.id]
-                    const meta = STATUS_META[rec?.status || 'pending'] || { label: rec?.status || '未知', color: '#666' }
-                    const selected = activeStageKey === s.id
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setInspectStage(s.id)}
-                        style={{
-                          textAlign: 'left',
-                          padding: '7px 8px',
-                          borderRadius: 8,
-                          cursor: 'pointer',
-                          color: 'inherit',
-                          background: selected ? 'rgba(64,117,96,0.16)' : 'transparent',
-                          border: selected ? '2px solid #407560' : '1px solid rgba(128,128,128,0.25)',
-                        }}
-                      >
-                        <div style={{ fontWeight: 700, fontSize: 12 }}>{s.label}</div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 3, fontSize: 10 }}>
-                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: meta.color, display: 'inline-block' }} />
-                          <span>{meta.label}</span>
-                          {rec && rec.version > 0 && <span style={{ opacity: 0.65 }}>v{rec.version}</span>}
-                        </div>
-                      </button>
-                    )
-                  })}
+                <div style={{ overflowX: 'auto', paddingBottom: 2 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(76px, 1fr))', gap: 6 }}>
+                    {STAGES.map((s) => {
+                      const rec = currentEpisode.stages[s.id]
+                      const status = rec?.status || 'pending'
+                      const meta = STATUS_META[status] || { label: status, color: '#666' }
+                      const selected = activeStageKey === s.id
+                      const isDone = status === 'approved'
+                      const isWaiting = status === 'waiting_review'
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setInspectStage(s.id)}
+                          style={{
+                            textAlign: 'left',
+                            padding: '7px 8px',
+                            borderRadius: 8,
+                            cursor: 'pointer',
+                            color: 'inherit',
+                            minWidth: 0,
+                            background: selected
+                              ? 'rgba(64,117,96,0.14)'
+                              : isWaiting
+                                ? 'rgba(217,119,6,0.08)'
+                                : isDone
+                                  ? 'rgba(64,117,96,0.05)'
+                                  : 'transparent',
+                            border: selected
+                              ? '1px solid #407560'
+                              : isWaiting
+                                ? '1px solid rgba(217,119,6,0.5)'
+                                : '1px solid rgba(128,128,128,0.22)',
+                            boxShadow: selected ? 'inset 0 0 0 1px #407560' : 'none',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontWeight: 600,
+                              fontSize: 11.5,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                            title={s.label}
+                          >
+                            {s.label}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4, fontSize: 10, whiteSpace: 'nowrap' }}>
+                            <span
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: meta.color,
+                                flexShrink: 0,
+                                display: 'inline-block',
+                              }}
+                            />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', opacity: status === 'pending' ? 0.65 : 0.92 }}>
+                              {meta.label}
+                            </span>
+                            {rec && rec.version > 0 && <span style={{ opacity: 0.55 }}>v{rec.version}</span>}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
               </div>
 
