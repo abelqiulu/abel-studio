@@ -175,7 +175,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const { sessionId, useSessions } = props
   const workspaceCwd = useSessions(sessions => selectSessionDirectory(sessions, sessionId)) || ''
 
-  const [tab, setTab] = useState<'dashboard' | 'context'>('dashboard')
+  const [tab, setTab] = useState<'dashboard' | 'context' | 'models'>('dashboard')
   const [initialized, setInitialized] = useState<boolean | null>(null)
   const [initName, setInitName] = useState('')
   const [initTemplate, setInitTemplate] = useState<'blank' | 'tuantuan'>('blank')
@@ -513,6 +513,9 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           </button>
           <button type="button" style={btnStyle(tab === 'context')} onClick={() => setTab('context')}>
             🎨 全局素材上下文
+          </button>
+          <button type="button" style={btnStyle(tab === 'models')} onClick={() => setTab('models')}>
+            🤖 模型路由{config?.modelsConfigured === false ? ' · 待配置' : ''}
           </button>
           <button type="button" style={btnStyle(false)} onClick={() => void loadAll(workspaceCwd)}>
             刷新
@@ -1245,6 +1248,24 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
             ))}
           </div>
 
+          <button type="button" style={{ ...btnStyle(true), width: '100%', padding: '10px 14px' }} onClick={() => void saveConfig()}>
+            💾 保存工作区全局素材（立即同步至 DSH Prompt）
+          </button>
+
+          {episodeLog && (
+            <div style={{ ...cardStyle, marginTop: 12 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>📚 已产出内容记忆（剧集历史）</div>
+              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, opacity: 0.85, maxHeight: 180, overflowY: 'auto', margin: 0 }}>
+                {episodeLog}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 3: MULTIMODAL MODEL ROUTING & REVIEW WEBHOOK */}
+      {tab === 'models' && config && (
+        <div>
           <div style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1271,6 +1292,9 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
               >
                 💬 对话式配置厂商
               </button>
+            </div>
+            <div style={{ fontSize: 11, opacity: 0.72, marginBottom: 10 }}>
+              各环节模型与 API Key（写入工作区 <code>.env</code> 后热生效，无需重启）。
             </div>
             {([
               ['scriptLLM', '编剧 LLM'],
@@ -1321,17 +1345,8 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           </div>
 
           <button type="button" style={{ ...btnStyle(true), width: '100%', padding: '10px 14px' }} onClick={() => void saveConfig()}>
-            💾 保存工作区全局上下文（立即同步至 DSH Prompt）
+            💾 保存模型路由与通知配置
           </button>
-
-          {episodeLog && (
-            <div style={{ ...cardStyle, marginTop: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6 }}>📚 已产出内容记忆（剧集历史）</div>
-              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, opacity: 0.85, maxHeight: 180, overflowY: 'auto', margin: 0 }}>
-                {episodeLog}
-              </pre>
-            </div>
-          )}
         </div>
       )}
     </div>
