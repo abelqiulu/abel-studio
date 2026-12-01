@@ -122,7 +122,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           : '- 暂无进行中的剧集（可用 video_pipeline_status 初始化）'
         return [
           `## 工作区全局视频上下文（${cfg.name} / id: ${cfg.id}）`,
-          '所有角色设定、整体素材、配音参数、模型路由与剧集记忆已由工作区全局上下文托管，可直接在此基础上推进 7 阶段视频流水线（每阶段提交前先跑机器质检，再调用 video_stage_submit 触发人工审核卡点）。',
+          '所有角色设定、整体素材、配音参数、模型路由与剧集记忆已由工作区全局上下文托管，可直接在此基础上推进 7 阶段视频流水线。',
+          [
+            '### 人工审核卡点硬规则（必须严格遵守）',
+            '1. 每轮只执行**当前 1 个阶段**的工作；阶段完成后（需质检的先跑 `video_auto_qc`）调用 `video_stage_submit` 提交审核。',
+            '2. 只要 `video_stage_submit` 返回 `waiting_review`（或 `STOP_AND_WAIT_FOR_HUMAN_REVIEW`），**必须立刻停止后续工具调用并结束本轮回复**，简洁汇报产物，等待用户在右侧「视频工作台」点击「审核通过，走下一步」或「打回重做」。',
+            '3. 在人工审核通过前，**严禁**提前执行下一阶段任务（脚本/配音/生图/生视频/渲染）、**严禁**轮询 `video_pipeline_status`、**严禁**代替用户调用 `video_review_decide`。',
+          ].join('\n'),
           '### 人物形象与整体素材',
           charLines,
           '### 配音设定',
@@ -378,7 +384,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   ctx.tools.register(defineTool({
     name: 'video_stage_submit',
-    description: '提交当前阶段产物并触发人工审核卡点（推送企业微信/微信 Webhook、本地 Web 审核台与 DSH 对话）。',
+    description:
+      '提交当前阶段产物并触发人工审核卡点。返回 waiting_review 后必须立刻停止后续工具调用并结束本轮回复，等待人工审核通过再继续下一阶段。',
     parameters: {
       projectId: { type: 'string' },
       episodeId: { type: 'string', required: true },
@@ -390,22 +397,34 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     },
     output: jsonOutput,
     async execute({ projectId, episodeId, stage, summary, artifacts, qcReport, title }): Promise<JsonValue> {
+      const stageName = stage as StageName
       const res = await pipeline.submitStage({
         projectId: projectId || defaultProject,
         episodeId,
-        stage: stage as StageName,
+        stage: stageName,
         summary,
         artifacts,
         qcReport: qcReport as unknown as AutoQcReport | undefined,
         title,
       })
+      if (res.state.stages[stageName].status === 'waiting_review') {
+        return {
+          ...res,
+          nextAction: 'STOP_AND_WAIT_FOR_HUMAN_REVIEW',
+          instruction:
+            '当前阶段已进入 waiting_review 人工审核卡点。请立刻停止调用任何工具并结束本轮回复，'
+            + '向用户简洁汇报本阶段产物，等待用户在右侧「视频工作台」点击审核通过或打回。'
+            + '严禁提前执行下一阶段、严禁轮询状态、严禁自行审批。',
+        } as unknown as JsonValue
+      }
       return res as unknown as JsonValue
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'video_review_decide',
-    description: '记录人工审核结论（通过才进入下一阶段；未通过则可留在当前步返工，或通过 rollbackToStage 往回退到任意前置阶段并重置下游状态）。',
+    description:
+      '记录人工审核结论（仅当用户在对话中明确口头给出通过或打回指令时调用；严禁模型代替用户自行审批）。',
     parameters: {
       projectId: { type: 'string' },
       episodeId: { type: 'string', required: true },

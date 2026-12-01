@@ -16,6 +16,13 @@ import { StudioBrandMark, StudioBrandName, VideoStudioTitle } from './VideoStudi
 export const VIDEO_STUDIO_KIND = 'video-studio'
 export const VIDEO_STUDIO_ID = '@deepseek-ai/dsh-client-ui-sidebar-video-studio'
 
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap {
+    /** Sends a review approve/reject follow-up prompt into the active Session. */
+    videoStudioReview: unknown
+  }
+}
+
 const VIDEO_API_BASE = 'http://127.0.0.1:3880'
 
 export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions']
@@ -119,4 +126,22 @@ export function apply(ctx: ClientContext): void {
       window.removeEventListener('abel-vsh:workspace-changed', onWorkspaceChanged)
     }
   }, 'ui-sidebar-video-studio: auto-open for video workspaces')
+
+  // Forward review decisions from the Video Studio panel into the active chat session so the Agent resumes automatically.
+  ctx.effect(() => {
+    const onSendPrompt = (ev: Event): void => {
+      const detail = (ev as CustomEvent<{ sessionId?: SessionId; text?: string }>).detail
+      const text = detail?.text?.trim()
+      if (!detail?.sessionId || !text) return
+      void ctx.sessions.using(
+        detail.sessionId,
+        { source: 'videoStudioReview', connection: false },
+        ref => ref.binding.session.prompt([{ type: 'text', text }], 'queue'),
+      )
+    }
+    window.addEventListener('abel-vsh:send-session-prompt', onSendPrompt)
+    return () => {
+      window.removeEventListener('abel-vsh:send-session-prompt', onSendPrompt)
+    }
+  }, 'ui-sidebar-video-studio: review decision prompt bridge')
 }

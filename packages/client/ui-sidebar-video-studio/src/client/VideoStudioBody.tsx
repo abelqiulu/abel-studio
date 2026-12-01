@@ -163,7 +163,7 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 
 export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): ReactNode {
   const { sessionId, useSessions } = props
-  const workspaceCwd = useSessions((sessions) => selectSessionDirectory(sessions, sessionId)) || ''
+  const workspaceCwd = useSessions(sessions => selectSessionDirectory(sessions, sessionId)) || ''
 
   const [tab, setTab] = useState<'dashboard' | 'context'>('dashboard')
   const [initialized, setInitialized] = useState<boolean | null>(null)
@@ -223,8 +223,8 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
       const eps = data.episodes || []
       setEpisodes(eps)
       setSelectedEp((prev) => {
-        const nextId = prev && eps.some((e) => e.episodeId === prev) ? prev : (eps[eps.length - 1]?.episodeId || '')
-        const found = eps.find((e) => e.episodeId === nextId)
+        const nextId = prev && eps.some(e => e.episodeId === prev) ? prev : (eps[eps.length - 1]?.episodeId || '')
+        const found = eps.find(e => e.episodeId === nextId)
         setInspectStage(found ? found.currentStage : 'topic')
         return nextId
       })
@@ -364,9 +364,11 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   }
 
   const submitDecision = async (action: 'approve' | 'reject') => {
-    const ep = episodes.find((e) => e.episodeId === selectedEp)
+    const ep = episodes.find(e => e.episodeId === selectedEp)
     if (!ep || !workspaceCwd) return
     const targetStage = inspectStage || ep.currentStage
+    const submittedFeedback = feedback.trim()
+    const submittedRedoShots = [...redoShots]
     const res = await fetch(`${API_BASE}/api/review/decision`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -375,18 +377,44 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
         episodeId: ep.episodeId,
         stage: targetStage,
         action,
-        feedback,
-        redoShotIds: redoShots,
+        feedback: submittedFeedback,
+        redoShotIds: submittedRedoShots,
         rollbackToStage: action === 'reject' && rollbackTo ? rollbackTo : undefined,
         channel: 'dsh-sidebar',
       }),
     })
     const data = (await res.json()) as { ok?: boolean; state?: EpisodeState; error?: string }
+    const stageLabel = STAGES.find(s => s.id === targetStage)?.label ?? targetStage
+    const nextStage = data.state?.currentStage ?? targetStage
+    const nextStageLabel = STAGES.find(s => s.id === nextStage)?.label ?? nextStage
+    const isFinalApproved = action === 'approve' && targetStage === 'final'
+
+    if (data.ok && !isFinalApproved) {
+      const promptText = action === 'approve'
+        ? [
+          `我已在右侧视频工作台审核通过「${ep.episodeId}」的「${stageLabel}」阶段。`,
+          submittedFeedback ? `审核备注：${submittedFeedback}` : '',
+          `流水线已推进至「${nextStageLabel}」（${nextStage}）阶段。`,
+          `请现在只执行「${nextStageLabel}」阶段的工作，完成后调用 video_stage_submit 提交审核，并立刻停下来等我审核确认。`,
+        ].filter(Boolean).join('\n')
+        : [
+          `我已在右侧视频工作台打回「${ep.episodeId}」的「${stageLabel}」阶段，流水线当前回退至「${nextStageLabel}」（${nextStage}）阶段。`,
+          submittedFeedback ? `修改意见：${submittedFeedback}` : '',
+          submittedRedoShots.length > 0 ? `需重做镜头：${submittedRedoShots.join(', ')}` : '',
+          `请按上述意见重新执行「${nextStageLabel}」阶段，完成后重新调用 video_stage_submit 提交审核，并停下来等我确认。`,
+        ].filter(Boolean).join('\n')
+      window.dispatchEvent(new CustomEvent('abel-vsh:send-session-prompt', {
+        detail: { sessionId, text: promptText },
+      }))
+    }
+
     setStatusMsg(
       data.ok
-        ? action === 'approve'
-          ? `✅ 审核通过，已推进至 ${data.state?.currentStage}`
-          : `↩️ 已打回并回退状态至 ${data.state?.currentStage}（下游阶段已重置）`
+        ? isFinalApproved
+          ? '✅ 终版成片已审核通过！'
+          : action === 'approve'
+            ? `✅ 审核通过，已推进至 ${nextStageLabel}，并已自动通知 Agent 继续执行`
+            : `↩️ 已打回并回退至 ${nextStageLabel}，并已自动通知 Agent 返工`
         : `❌ ${data.error}`,
     )
     setFeedback('')
@@ -396,14 +424,14 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
     await loadAll(workspaceCwd)
   }
 
-  const currentEpisode = episodes.find((e) => e.episodeId === selectedEp)
+  const currentEpisode = episodes.find(e => e.episodeId === selectedEp)
   const activeStageKey = inspectStage || currentEpisode?.currentStage || 'topic'
   const stageRec = currentEpisode?.stages[activeStageKey]
   const waitingStages = currentEpisode
-    ? STAGES.filter((s) => currentEpisode.stages[s.id]?.status === 'waiting_review')
+    ? STAGES.filter(s => currentEpisode.stages[s.id]?.status === 'waiting_review')
     : []
   const pendingReviewCount = episodes.reduce(
-    (sum, ep) => sum + STAGES.filter((s) => ep.stages[s.id]?.status === 'waiting_review').length,
+    (sum, ep) => sum + STAGES.filter(s => ep.stages[s.id]?.status === 'waiting_review').length,
     0,
   )
 
@@ -412,10 +440,10 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   }, [pendingReviewCount])
 
   const approvedCount = currentEpisode
-    ? STAGES.filter((s) => currentEpisode.stages[s.id]?.status === 'approved').length
+    ? STAGES.filter(s => currentEpisode.stages[s.id]?.status === 'approved').length
     : 0
   const readyShots = currentEpisode
-    ? currentEpisode.shots.filter((sh) => sh.status === 'ready').length
+    ? currentEpisode.shots.filter(sh => sh.status === 'ready').length
     : 0
   const totalArtifacts = currentEpisode
     ? STAGES.reduce((acc, s) => acc + (currentEpisode.stages[s.id]?.artifacts.length || 0), 0)
@@ -475,8 +503,8 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: 12, color: '#b45309' }}>
               🔔 待人工审核：{liveAlert
-                ? `${liveAlert.episodeId} · ${STAGES.find((s) => s.id === liveAlert.stage)?.label || liveAlert.stage}`
-                : waitingStages.map((s) => s.label).join('、')}
+                ? `${liveAlert.episodeId} · ${STAGES.find(s => s.id === liveAlert.stage)?.label || liveAlert.stage}`
+                : waitingStages.map(s => s.label).join('、')}
             </div>
             {liveAlert?.summary && (
               <div style={{ fontSize: 11, opacity: 0.85, marginTop: 2 }}>{liveAlert.summary}</div>
@@ -508,37 +536,42 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
         <div style={cardStyle}>
           <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 6 }}>🎬 将当前工作区初始化为视频项目</div>
           <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 12 }}>
-            当前目录尚未配置视频项目。启用后会自动建好 <code>.dsh-video/project.yaml</code>、<code>素材/角色设定/</code>、<code>episodes/</code> 与完整 7 阶段仪表盘，且不污染其他普通代码工作区。
+            当前目录尚未配置视频项目。启用后会自动建好 <code>.dsh-video/project.yaml</code>、
+            <code>素材/角色设定/</code>、<code>episodes/</code> 与完整 7 阶段仪表盘，且不污染其他普通代码工作区。
           </div>
 
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>项目名称</div>
-          <input value={initName} onChange={(e) => setInitName(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
+          <input value={initName} onChange={e => setInitName(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>初始化模版</div>
-              <select value={initTemplate} onChange={(e) => setInitTemplate(e.target.value as 'blank' | 'tuantuan')} style={inputStyle}>
+              <select value={initTemplate} onChange={e => setInitTemplate(e.target.value as 'blank' | 'tuantuan')} style={inputStyle}>
                 <option value="blank">空白视频项目</option>
                 <option value="tuantuan">团团绘本科普模版</option>
               </select>
             </div>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>首集 ID</div>
-              <input value={initEpId} onChange={(e) => setInitEpId(e.target.value)} style={inputStyle} />
+              <input value={initEpId} onChange={e => setInitEpId(e.target.value)} style={inputStyle} />
             </div>
           </div>
 
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>视频生成方式</div>
-          <select value={initVideoProvider} onChange={(e) => setInitVideoProvider(e.target.value)} style={{ ...inputStyle, marginBottom: 10 }}>
+          <select
+            value={initVideoProvider}
+            onChange={e => setInitVideoProvider(e.target.value)}
+            style={{ ...inputStyle, marginBottom: 10 }}
+          >
             <option value="volc-seedance">火山方舟 Seedance + Seedream（全自动 API）</option>
             <option value="manual-flow">Google Flow 人工首尾帧模式（manual-flow）</option>
           </select>
 
           <div style={{ borderTop: '1px solid rgba(128,128,128,0.2)', paddingTop: 8, marginBottom: 10 }}>
             <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>预设首个主角 / 整体素材（可选，建完也可随时加）</div>
-            <input placeholder="角色或素材名（如 小猫）" value={initCharName} onChange={(e) => setInitCharName(e.target.value)} style={{ ...inputStyle, marginBottom: 6 }} />
-            <input placeholder="外观描述 Prompt 锚点" value={initCharPrompt} onChange={(e) => setInitCharPrompt(e.target.value)} style={{ ...inputStyle, marginBottom: 6 }} />
-            <input placeholder="参考图绝对路径（可选）" value={initCharImg} onChange={(e) => setInitCharImg(e.target.value)} style={inputStyle} />
+            <input placeholder="角色或素材名（如 小猫）" value={initCharName} onChange={e => setInitCharName(e.target.value)} style={{ ...inputStyle, marginBottom: 6 }} />
+            <input placeholder="外观描述 Prompt 锚点" value={initCharPrompt} onChange={e => setInitCharPrompt(e.target.value)} style={{ ...inputStyle, marginBottom: 6 }} />
+            <input placeholder="参考图绝对路径（可选）" value={initCharImg} onChange={e => setInitCharImg(e.target.value)} style={inputStyle} />
           </div>
 
           <button type="button" style={{ ...btnStyle(true), width: '100%', padding: '10px 14px' }} onClick={() => void initVideoProject()}>
@@ -556,20 +589,20 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
               value={selectedEp}
               onChange={(e) => {
                 setSelectedEp(e.target.value)
-                const ep = episodes.find((x) => x.episodeId === e.target.value)
+                const ep = episodes.find(x => x.episodeId === e.target.value)
                 if (ep) setInspectStage(ep.currentStage)
               }}
               style={{ ...inputStyle, width: 110, fontWeight: 600 }}
             >
               {episodes.length === 0 && <option value="">暂无剧集</option>}
-              {episodes.map((e) => (
+              {episodes.map(e => (
                 <option key={e.episodeId} value={e.episodeId}>{e.episodeId}</option>
               ))}
             </select>
             <input
               placeholder="新建剧集 ID（如 ep07）"
               value={newEpId}
-              onChange={(e) => setNewEpId(e.target.value)}
+              onChange={e => setNewEpId(e.target.value)}
               style={inputStyle}
             />
             <button type="button" style={btnStyle(false)} onClick={() => void createEpisode()}>+ 新建</button>
@@ -635,14 +668,14 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                 <div style={cardStyle}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <div style={{ fontWeight: 700 }}>
-                      {STAGES.find((s) => s.id === activeStageKey)?.label} · 中间结果与质检
+                      {STAGES.find(s => s.id === activeStageKey)?.label} · 中间结果与质检
                     </div>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 99, background: (STATUS_META[stageRec.status]?.color || '#666'), color: '#fff' }}>
                       {STATUS_META[stageRec.status]?.label || stageRec.status} (v{stageRec.version})
                     </span>
                   </div>
                   <div style={{ fontSize: 12, opacity: 0.85, marginBottom: 10 }}>
-                    {stageRec.summary || STAGES.find((s) => s.id === activeStageKey)?.desc}
+                    {stageRec.summary || STAGES.find(s => s.id === activeStageKey)?.desc}
                   </div>
 
                   {/* Auto-QC Report Box */}
@@ -712,7 +745,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                     const shots = currentEpisode.shots
                     const maxDur = Math.max(
                       1,
-                      ...shots.map((sh) => Math.max(sh.audioDurationSec ?? 0, sh.videoDurationSec ?? sh.durationSec ?? 0)),
+                      ...shots.map(sh => Math.max(sh.audioDurationSec ?? 0, sh.videoDurationSec ?? sh.durationSec ?? 0)),
                     )
                     const totalAudio = shots.reduce((s, sh) => s + (sh.audioDurationSec ?? 0), 0)
                     const totalVideo = shots.reduce((s, sh) => s + (sh.videoDurationSec ?? sh.durationSec ?? 0), 0)
@@ -811,15 +844,15 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                             ? '🖼️ 分镜首尾帧对比（可勾选单独重画）'
                             : '🎞️ 单镜动画生成结果（可勾选单独重抽）'}
                         </div>
-                        {shots.map((sh) => (
+                        {shots.map(sh => (
                           <div key={sh.id} style={{ padding: 8, borderRadius: 8, border: '1px solid rgba(128,128,128,0.2)', marginBottom: 8 }}>
                             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 6 }}>
                               <span>
                                 <input
                                   type="checkbox"
                                   checked={redoShots.includes(sh.id)}
-                                  onChange={(e) =>
-                                    setRedoShots((prev) => (e.target.checked ? [...prev, sh.id] : prev.filter((x) => x !== sh.id)))
+                                  onChange={e =>
+                                    setRedoShots(prev => (e.target.checked ? [...prev, sh.id] : prev.filter(x => x !== sh.id)))
                                   }
                                 />{' '}
                                 <b>{sh.id}</b> · {sh.title}
@@ -870,7 +903,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                       rows={2}
                       placeholder="填写本步骤审核意见或打回修改要求..."
                       value={feedback}
-                      onChange={(e) => setFeedback(e.target.value)}
+                      onChange={e => setFeedback(e.target.value)}
                       style={{ ...inputStyle, marginBottom: 8 }}
                     />
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -879,11 +912,11 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                       </button>
                       <select
                         value={rollbackTo}
-                        onChange={(e) => setRollbackTo(e.target.value)}
+                        onChange={e => setRollbackTo(e.target.value)}
                         style={{ ...inputStyle, width: 'auto' }}
                       >
                         <option value="">打回重做当前步</option>
-                        {STAGES.slice(0, STAGES.findIndex((s) => s.id === activeStageKey)).map((s) => (
+                        {STAGES.slice(0, STAGES.findIndex(s => s.id === activeStageKey)).map(s => (
                           <option key={s.id} value={s.id}>回退到 {s.label}</option>
                         ))}
                       </select>
@@ -922,7 +955,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{char.displayName}</div>
                 {char.referenceImages.length > 0 && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-                    {char.referenceImages.map((imgPath) => (
+                    {char.referenceImages.map(imgPath => (
                       <img
                         key={imgPath}
                         src={`${API_BASE}/media?path=${encodeURIComponent(imgPath)}`}
@@ -938,7 +971,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                   value={char.appearancePrompt}
                   rows={2}
                   style={inputStyle}
-                  onChange={(e) =>
+                  onChange={e =>
                     setConfig({
                       ...config,
                       characters: {
@@ -953,14 +986,14 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                   value={char.referenceImages.join('\n')}
                   rows={2}
                   style={inputStyle}
-                  onChange={(e) =>
+                  onChange={e =>
                     setConfig({
                       ...config,
                       characters: {
                         ...config.characters,
                         [key]: {
                           ...char,
-                          referenceImages: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
+                          referenceImages: e.target.value.split('\n').map(s => s.trim()).filter(Boolean),
                         },
                       },
                     })
@@ -972,7 +1005,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
               <input
                 placeholder="新增角色或场景素材名..."
                 value={newCharName}
-                onChange={(e) => setNewCharName(e.target.value)}
+                onChange={e => setNewCharName(e.target.value)}
                 style={inputStyle}
               />
               <button type="button" style={btnStyle(false)} onClick={addCharacter}>+ 新增</button>
@@ -987,19 +1020,19 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                 <input
                   value={v.voice}
                   style={inputStyle}
-                  onChange={(e) => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, voice: e.target.value } } })}
+                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, voice: e.target.value } } })}
                 />
                 <input
                   value={v.pitch || ''}
                   placeholder="音高"
                   style={inputStyle}
-                  onChange={(e) => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, pitch: e.target.value } } })}
+                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, pitch: e.target.value } } })}
                 />
                 <input
                   value={v.rate || ''}
                   placeholder="语速"
                   style={inputStyle}
-                  onChange={(e) => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, rate: e.target.value } } })}
+                  onChange={e => setConfig({ ...config, voices: { ...config.voices, [role]: { ...v, rate: e.target.value } } })}
                 />
               </div>
             ))}
@@ -1044,7 +1077,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                 <input
                   value={config.models[key].provider}
                   style={inputStyle}
-                  onChange={(e) =>
+                  onChange={e =>
                     setConfig({
                       ...config,
                       models: { ...config.models, [key]: { ...config.models[key], provider: e.target.value } },
@@ -1054,7 +1087,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                 <input
                   value={config.models[key].model}
                   style={inputStyle}
-                  onChange={(e) =>
+                  onChange={e =>
                     setConfig({
                       ...config,
                       models: { ...config.models, [key]: { ...config.models[key], model: e.target.value } },
@@ -1071,7 +1104,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
               value={config.review.wechatWebhookUrl || ''}
               style={inputStyle}
-              onChange={(e) =>
+              onChange={e =>
                 setConfig({
                   ...config,
                   review: { ...config.review, wechatWebhookUrl: e.target.value },
