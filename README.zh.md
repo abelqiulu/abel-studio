@@ -1,96 +1,125 @@
-# DeepSeek Harness
+<div align="center">
 
-[English](README.md) | 中文
+# 🎬 abel-studio
 
-DeepSeek Harness（`dsh`）是由 [DeepSeek AI](https://deepseek.com) 开发的开源 agent harness（智能体框架）。
+**Local-first AI 视频制片 IDE — 左栏对话式智能体 + 右栏 7 阶段人工卡点工作台**
 
-它构建于**一切皆插件**的架构之上，由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512)。
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.22.3-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/abelqiulu/abel-studio/pulls)
 
-文档：[https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
+[English](README.md) | **简体中文**
 
-## 开发者预览
+</div>
 
-DeepSeek Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未来将出现破坏兼容性的变更。**
+---
 
-运行本项目前，请阅读[安全说明](SAFETY.zh.md)。
+## 为什么做 abel-studio？
 
-<a id="run"></a>
+用 AI 做系列短视频/科普动画，常见方案通常有两类痛点：
+- **纯聊天式 Agent**：做到第 4 个镜头就忘人设、忘前几集讲过什么，中间产物散落在文件夹里难以审核与返工。
+- **节点连线 / 封闭 SaaS 工具**：绑定厂商模型、只能按固定表单单向跑完，没法边聊边改脚本、用 Remotion 写精准动画，也没法随时打回某个前置阶段或只重抽单个镜头。
 
-## 运行
+**`abel-studio`** 把 **「左栏对话式智能体」** 和 **「右栏 7 阶段状态机工作台」** 融为一体：工作区级全局资产自动注入每轮 Prompt，每个阶段严格人工卡点，支持跨步回退 Loop、单镜重抽、SSE 实时待审提醒与配音/动画时长对照。
 
-### 通过 `npm` 运行
+---
 
-安装 `Node.js`，然后运行：
+## 架构与核心原创模块
 
-```sh
-npx @deepseek-ai/dsh web
+`abel-studio` 基于开源插件底座 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（Cordis）构建，核心原创视频制片能力集中在以下 3 个独立包中：
+
+```mermaid
+flowchart LR
+  subgraph Left["左侧项目栏 (ui-workspace)"]
+    W["工作区列表<br/>🎬 视频徽章与切换菜单"]
+    G["首次标记自动开启<br/>多模态厂商引导会话"]
+  end
+
+  subgraph Center["中间对话区"]
+    A["AI 制片智能体<br/>自动注入工作区全局上下文"]
+  end
+
+  subgraph Host["后端插件 (video-harness · :3880)"]
+    S[".dsh-video/project.yaml<br/>人设 · 配音 · 模型路由"]
+    P["7 阶段状态机<br/>人工卡点 & 回退 Loop"]
+    SSE["SSE 实时推送 (/api/events)<br/>媒体预览 & 自动质检"]
+  end
+
+  subgraph Right["右侧视频工作台 (ui-sidebar-video-studio)"]
+    D["7 阶段流水线仪表盘<br/>🔔 待审核实时横幅"]
+    AL["第 4/5 阶段<br/>配音 vs 动画时长对照"]
+    C["全局素材与多模态<br/>模型路由编辑器"]
+  end
+
+  W -->|标记为视频项目| G
+  G -->|video_update_context| S
+  S -->|System Prompt 自动注入| A
+  A -->|video_stage_submit| P
+  P -->|广播事件| SSE
+  SSE -->|自动刷新 + 待审高亮| D
+  D -->|通过 / 跨步回退 / 单镜重抽| P
+  D --> AL
 ```
 
-该命令默认会在 `http://127.0.0.1:3080` 启动 Web UI，本机启动时还会用默认浏览器打开页面。通过 SSH 启动时只打印宿主机 URL，因为本地转发地址由 SSH 客户端或编辑器持有。传入 `--no-open` 可仅运行服务器而不打开浏览器。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
+| 核心包路径 | 层级 | 原创职责 |
+| :--- | :--- | :--- |
+| [`packages/extensions/video-harness`](packages/extensions/video-harness) | Host 插件 | 10 个原生 `video_*` 工具、3 个内置 Skills（`remotion-compose` / `video-auto-qc` / `script-continuity`）、工作区级 `.dsh-video/project.yaml` 托管、7 阶段回退状态机、多模态 Provider 路由（Seedance / Seedream / Google Flow / Edge-TTS）、企微 Webhook 及本地媒体/SSE 服务（端口 `3880`）。 |
+| [`packages/client/ui-sidebar-video-studio`](packages/client/ui-sidebar-video-studio) | Client 插件 | 右侧原生「视频工作台」面板：7 阶段仪表盘、SSE 实时自动刷新与待审提醒、MP4/WAV/首尾帧内联预览、**镜头配音 vs 动画时长对照条**、单镜勾选重抽、跨步回退选择器与全局素材编辑器。 |
+| [`packages/client/ui-workspace`](packages/client/ui-workspace) | Client 扩展 | 左侧项目列表绿色 `🎬 视频` 徽章、右键/`...` 菜单安全标记与取消视频项目、首次标记自动开启多模态厂商对话引导。 |
 
-<a id="run-from-source"></a>
+---
 
-### 从源码运行
+## 核心特性
 
-如需从仓库源码运行：
+### 1. 工作区即视频项目（Workspace-bound）
+- **一键打标 / 安全取消**：左侧任意项目右键 / 点 `...` 选择 **「🎬 标记为视频项目」**；取消标记时仅将 `project.yaml` 重命名为 `.disabled`，不删除任何素材与剧集。
+- **视频项目自动展开工作台**：宽屏下进入视频项目会话自动展开右侧 **`视频工作台`**，窄屏自动保护不遮挡对话框。
+- **对话式引导配置多模态厂商**：首次标记且未配模型路由时，自动开启引导会话，通过对话配好编剧 LLM、首尾帧生图、视频生成、TTS 配音与 `.env` 密钥。
 
-```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
-pnpm install
-pnpm run build
-pnpm dsh web
+### 2. 全局素材上下文托管（自动注入每轮对话）
+每个视频项目在目录下独立保存 `.dsh-video/project.yaml`：
+- **人物与场景资产**：固定外观 Prompt 锚点 + 标准参考图路径；
+- **角色配音参数**：角色音色、音高、语速与样带路径；
+- **多模态模型路由解耦**：编剧 LLM、Remotion 粗剪、首尾帧生图（`volc-seedream` / `manual-import`）、视频生成（`volc-seedance` / `manual-flow`）、配音（`edge-tts` / `volc-tts`）分别独立配置；
+- **历史剧集记忆**：自动注入剧集记录与制作准则，智能体也可在制作中调用 `video_update_context` 增量沉淀并实时同步。
+
+### 3. 7 阶段人工审核状态机 + SSE 实时联动
+```
+① 选题 → ② 梗概对白 → ③ 粗剪视频 → ④ 首尾帧 → ⑤ 动画镜头 → ⑥ 精剪拼接 → ⑦ 成片交付
+```
+- **严格卡点与任意回退 Loop**：每个阶段等待人工确认；打回时支持重做当前步、回退到任意前置阶段并自动重置下游状态，以及在第 4/5 阶段勾选指定镜头单独重画/重抽。
+- **SSE 实时联动（`/api/events`）**：智能体在左侧提交产物后，右侧自动刷新、跳转对应阶段并亮起 **`🔔 待人工审核`** 横幅与标签 **`待审 N`** 徽章。
+- **镜头配音 vs 动画时长对照**：在第 4/5 阶段自动读取 `timing.json` / `audio/*.wav` / `dialogue.json`，并排展示每镜 **🎙️ 配音 vs 🎬 动画** 比例条，自动预警 **`⚠ 动画偏短`** 与 **`⏱ 留白偏长`**。
+
+---
+
+## 快速启动
+
+### 运行环境
+- **Node.js `>= 24.22.3`**、**pnpm `11.x`**
+- **可选本地 CLI**（完整音视频渲染与质检）：`ffmpeg` / `ffprobe`、`edge-tts`、项目内 `Remotion`
+- **本地端口**：`127.0.0.1:3080`（Web UI 与 Agent 后端）、`127.0.0.1:3880`（视频工作台 API、媒体预览与 SSE）
+
+### 一键环境检查与安装（推荐）
+
+```bash
+git clone https://github.com/abelqiulu/abel-studio.git
+cd abel-studio
+chmod +x scripts/setup-abel-studio.sh
+./scripts/setup-abel-studio.sh
 ```
 
-`pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，不会重新构建。
+### 启动服务
 
-## 社区与支持
-
-- 通过 [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions) 提交反馈或 bug 报告。
-- 为你的插件仓库添加 [`dsh-plugin`](https://github.com/topics/dsh-plugin) 话题，便于被发现。
-- 欢迎加入 DeepSeek Harness 企微群！扫描下方二维码填写入群问卷，小助手会定期发送入群邀请。
-
-<table>
-  <thead>
-    <tr>
-      <th align="center">入群问卷</th>
-      <th align="center">微信公众号</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><a href="https://trtgsjkv6r.feishu.cn/share/base/form/shrcnIt5twSVdLGD52KJBckGCgg"><img src="https://cdn.deepseek.com/harness/readme/community-wecom-survey.png" alt="DeepSeek Harness 入群问卷二维码" width="180" height="180"></a></td>
-      <td align="center"><img src="https://cdn.deepseek.com/harness/readme/community-wechat-official-account.png" alt="DeepSeek Harness 团队微信公众号二维码" width="180" height="180"></td>
-    </tr>
-  </tbody>
-</table>
-
-## 参与贡献
-
-参见 [CONTRIBUTING.md](CONTRIBUTING.zh.md)。
-
-## 开发
-
-请先阅读[开发指南](docs/development.zh.md)与[架构文档](docs/architecture.zh.md)。
-
-`pnpm run dev:web` 会在一个终端里完成构建、启动，并在源码修改时重建 client bundle；`make help` 列出 Web 与 Desktop 对应的 Make target。完整表格见开发指南的「应用命令」一节。
-
-面向 agent：请遵循 [AGENTS.md](AGENTS.md)。
-
-## 引用
-
-```bibtex
-@misc{deepseek-harness2026,
-  title={DeepSeek Harness: Everything is a Plugin},
-  author={DeepSeek-AI},
-  year={2026},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
-}
+```bash
+node --import tsx/esm apps/cli/src/bin.ts web
 ```
 
-## 许可证
+打开终端输出的 `http://127.0.0.1:3080/?token=...`，在左下角 **「设置 → 模型」** 配置任意兼容的 LLM API Key，即可右键左侧任意项目开启视频创作！
 
-[MIT](LICENSE)
+---
 
-第三方依赖及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+## 致谢
+
+本项目基于 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 与 [Cordis](https://github.com/cordiverse/cordis) 开源插件架构构建。

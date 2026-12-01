@@ -1,81 +1,138 @@
+<div align="center">
+
 # 🎬 abel-studio
 
-**Local-first AI Video Production Studio / AI 视频制片工作台**
+**Local-first AI Video Production IDE — Conversational Agent + 7-Stage Human-in-the-Loop Workbench**
 
-`abel-studio` 是基于开源插件化智能体底座 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（Cordis）二次开发的**多项目 AI 视频创作 IDE**。它将「左侧对话式智能体创作」与「右侧 7 阶段视频制片工作台 + 人工审核卡点 + 全局素材上下文」深度融合，专为需要**人设一致、剧情连续、可控打回返工**的系列短视频/科普动画创作打造。
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.22.3-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/abelqiulu/abel-studio/pulls)
 
----
+**English** | [简体中文](README.zh.md)
 
-## 核心特性
-
-### 1. 工作区即视频项目（Workspace-bound）
-- **显式标记切换**：在左侧任意工作区右键 / 点击 `...` 选择 **「🎬 标记为视频项目」**，项目行立即亮起绿色 `🎬 视频` 徽章；支持随时 **「取消视频项目标记」**（仅重命名为 `.disabled`，不删除任何素材与剧集文件）。
-- **视频项目默认展开右侧工作台**：进入已标记为视频项目的会话时，宽屏下自动展开右侧 **`视频工作台`** 面板（窄屏自动保护，不遮挡中间对话框）。
-- **对话式引导配置多模态厂商**：首次标记为视频项目且尚未配置模型路由时，自动开启一个引导会话，通过对话一步步配好编剧 LLM、首尾帧生图、视频生成、TTS 配音与项目 `.env` 密钥。
-
-### 2. 全局素材与上下文托管（自动注入 System Prompt）
-- 每个视频项目在目录下维护独立的 `.dsh-video/project.yaml`，统一托管：
-  - **人物与场景资产**：固定外观描述锚点（Prompt）+ 标准三视图/参考图路径；
-  - **角色配音参数**：音色、音高、语速与样带路径；
-  - **多模态模型路由**：编剧 LLM、粗剪引擎（Remotion）、首尾帧生图（Seedream / 人工导入）、视频生成（Seedance / Google Flow 人工模式）、配音引擎（Edge-TTS / 火山语音）分别独立配置；
-  - **历史剧集记忆**：自动挂载项目剧集记录与制作准则。
-- 每次对话自动将当前工作区全局上下文注入智能体 System Prompt；智能体也可在制作过程中调用 `video_update_context` 增量沉淀新角色、参考图或定稿记录，并实时刷新。
-
-### 3. 7 阶段人工审核状态机 + SSE 实时联动
-```
-① 选题 → ② 梗概对白 → ③ 粗剪视频 → ④ 首尾帧 → ⑤ 动画镜头 → ⑥ 精剪拼接 → ⑦ 成片交付
-```
-- **严格人工卡点**：每个阶段产出后进入 `waiting_review`，支持 **「✅ 审核通过，走下一步」**、**「打回重做当前步」**、**「回退到任意前置阶段并重置下游状态」**，以及第 4/5 阶段**勾选指定镜头单独重画/重抽**。
-- **SSE 实时联动（`/api/events`）**：智能体在左侧聊天调用工具提交产物后，右侧工作台自动刷新并切到对应阶段，顶部亮起 **`🔔 待人工审核`** 横幅，标签页标题同步亮起 **`待审 N`** 徽章。
-- **镜头配音 vs 动画时长对照视图**：在第 4（首尾帧）与第 5（动画镜头）阶段，自动读取 `timing.json` / `audio/*.wav` / `dialogue.json`，并排展示每镜的 **🎙️ 配音时长 vs 🎬 动画时长** 比例条，自动标出 `✓ 对齐`、`⚠ 动画偏短`、`⏱ 留白偏长`。
+</div>
 
 ---
 
-## 核心新增模块
+## Why abel-studio?
 
-| 模块路径 | 类型 | 职责 |
+Creating recurring AI video series (educational explainers, animated stories, short dramas) usually fails in one of two ways:
+- **Pure chat agents** lose character consistency, forget previous episodes, and drift off-style by shot #4.
+- **Node-based / SaaS video generators** lock you into fixed templates and proprietary models, with no way to iterate scripts conversationally, run programmatic Remotion compositions, or roll back specific shots.
+
+**`abel-studio`** combines **a conversational coding/creative agent on the left** with **a stateful 7-stage video production workbench on the right** — featuring workspace-bound global asset memory, strict human-in-the-loop review gates, rollback loops, real-time SSE alerts, and per-shot audio-vs-video duration alignment.
+
+---
+
+## Architecture & Original Core Modules
+
+`abel-studio` is built on top of the modular plugin kernel of [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (Cordis). Our original video-production harness and studio UI live cleanly in three focused packages:
+
+```mermaid
+flowchart LR
+  subgraph Left["Left Sidebar (ui-workspace)"]
+    W["Workspace List<br/>🎬 Video Badge & Toggle"]
+    G["Guided Multimodal<br/>Setup Chat"]
+  end
+
+  subgraph Center["Center Conversation"]
+    A["AI Agent<br/>Auto-injected Global Context"]
+  end
+
+  subgraph Host["Host Plugin (video-harness · :3880)"]
+    S[".dsh-video/project.yaml<br/>Characters · Voices · Routing"]
+    P["7-Stage State Machine<br/>Human Gates & Rollback Loops"]
+    SSE["SSE Stream (/api/events)<br/>Media & Auto-QC Server"]
+  end
+
+  subgraph Right["Right Workbench (ui-sidebar-video-studio)"]
+    D["7-Stage Dashboard<br/>🔔 Pending Review Alerts"]
+    AL["Audio vs Video<br/>Duration Alignment Strip"]
+    C["Global Assets &<br/>Model Routing Editor"]
+  end
+
+  W -->|Mark as Video Project| G
+  G -->|video_update_context| S
+  S -->|System Prompt Injection| A
+  A -->|video_stage_submit| P
+  P -->|Broadcast SSE| SSE
+  SSE -->|Auto-refresh + Alert| D
+  D -->|Approve / Rollback / Redo Shots| P
+  D --> AL
+```
+
+| Core Package | Layer | What We Built |
 | :--- | :--- | :--- |
-| `packages/extensions/video-harness` | Host 插件 | 10 个视频制片工具（`video_*`）、3 个内置 Skills（`remotion-compose` / `video-auto-qc` / `script-continuity`）、System Prompt 注入、Provider 路由与本地审核/媒体/SSE 服务（端口 `3880`） |
-| `packages/client/ui-sidebar-video-studio` | Client 插件 | 右侧原生「视频工作台」面板（7 阶段仪表盘、全局素材上下文、SSE 实时联动、音画时长对照视图）与 `abel-studio` 品牌标识 |
-| `packages/client/ui-workspace` | Client 扩展 | 左侧项目列表 `🎬 视频` 徽章、右键/菜单「标记/取消视频项目」与首次引导会话触发 |
+| [`packages/extensions/video-harness`](packages/extensions/video-harness) | Host Plugin | 10 native `video_*` tools, 3 bundled skills (`remotion-compose`, `video-auto-qc`, `script-continuity`), workspace-bound `.dsh-video/project.yaml` store, 7-stage rollback state machine, multimodal provider routing (Seedance, Seedream, Google Flow manual import, Edge-TTS), WeCom webhook, and local media/SSE server (`:3880`). |
+| [`packages/client/ui-sidebar-video-studio`](packages/client/ui-sidebar-video-studio) | Client Plugin | Native right-sidebar Video Studio: 7-stage dashboard, SSE auto-refresh & pending-review badges, inline MP4/WAV/keyframe preview, per-shot **Audio vs Video Duration Alignment Strip**, selective shot redo, rollback target selector, and Global Assets Context editor. |
+| [`packages/client/ui-workspace`](packages/client/ui-workspace) | Client Extension | Left-sidebar `🎬 视频` workspace badge, context menu to mark/unmark video projects safely, and automatic guided chat onboarding for multimodal providers on first setup. |
 
 ---
 
-## 运行环境与依赖
+## Key Features
 
-- **Node.js `>= 24.22.3`**、**pnpm `11.x`**
-- **本地端口**：`127.0.0.1:3080`（Web UI 与 Agent 后端）、`127.0.0.1:3880`（视频工作台 API、媒体预览与 SSE）
-- **可选本地 CLI**（执行完整音视频流水线时）：`ffmpeg` / `ffprobe`、`edge-tts`、项目内 `Remotion`
-- **模型配置**：启动后在左下角 **「设置 → 模型」** 中配置任意 OpenAI / Anthropic / Gemini / DeepSeek 兼容 LLM Key；多模态生图/生视频厂商可在项目内通过对话引导配置。
+### 1. Workspace-Bound Video Projects
+- **One-click project tagging**: Right-click any workspace in the left sidebar → **Mark as Video Project** (`🎬 视频`). Unmarking safely renames `project.yaml` to `.disabled` without deleting any assets or episodes.
+- **Auto-expanding workbench**: Opening a video project session automatically opens the right-hand Video Studio on wide viewports (and stays out of the way on narrow screens).
+- **Conversational multimodal setup**: Newly marked projects automatically launch a guided setup chat to configure Script LLM, Keyframe Image Gen, Video Gen, TTS, and local `.env` API keys step-by-step.
+
+### 2. Persistent Global Asset Context (Auto-Injected into Every Turn)
+Each project maintains `<workspace>/.dsh-video/project.yaml` storing:
+- **Characters & Scene Assets**: Fixed visual appearance prompts + standard reference sheets.
+- **Voice Profiles**: Per-character TTS voice, pitch, rate, and reference samples.
+- **Decoupled Multimodal Routing**: Mix and match Script LLM, Remotion Roughcut, Image Gen (`volc-seedream` / `manual-import`), Video Gen (`volc-seedance` / `manual-flow`), and TTS (`edge-tts` / `volc-tts`).
+- **Episode Continuity Log**: Automatically injects past episode summaries and production guidelines into the Agent's System Prompt, and lets the Agent update context dynamically via `video_update_context`.
+
+### 3. 7-Stage Human-in-the-Loop Pipeline + Rollback Loops
+```
+① Topic → ② Outline & Script → ③ Roughcut → ④ Storyboard & Keyframes → ⑤ Animated Clips → ⑥ Assembly → ⑦ Final Delivery
+```
+- **Strict Human Review Gates**: Every stage pauses at `waiting_review` until you click **Approve**; rejecting lets you **redo the current stage**, **roll back to any earlier stage** (automatically resetting downstream stages), or **select individual shots** to redraw/regenerate in Stages 4 & 5.
+- **Real-Time SSE Sync (`/api/events`)**: Whenever the Agent submits artifacts in chat, the right workbench refreshes automatically, jumps to the submitted stage, and lights up a **`🔔 Pending Review`** banner and tab badge.
+- **Audio vs Video Duration Alignment Strip**: In Stages 4 & 5, automatically reads `timing.json`, WAV headers (`audio/*.wav`), or `dialogue.json` to display proportional **🎙️ Voiceover vs 🎬 Animation** bars per shot — flagging `✓ Aligned`, `⚠ Clip too short`, or `⏱ Excess hold` at a glance.
 
 ---
 
-## 快速启动
+## How abel-studio Compares
 
-### 一键环境检查与安装（推荐）
+| Category | Examples | Strength | How `abel-studio` Differs |
+| :--- | :--- | :--- | :--- |
+| **AI Video Generators** | Runway, Kling, Jimeng, Google Flow | Single-clip quality & camera motion | Single-shot generation only — no series memory, Remotion assembly, or review state machine |
+| **SaaS Storyboard Tools** | LTX Studio, Boords | Guided form-based storyboard pipelines | Closed SaaS tied to vendor models; no local files, code-driven Remotion animations, or custom QC |
+| **Workflow / Node Tools** | ComfyUI, n8n, Dify | Flexible DAG automation | Built for unattended pipelines, not conversational script iteration + arbitrary rollback review loops |
+| **Coding Agents + Remotion** | Claude Code / Cursor + Skills | Full code control over Remotion | Pure CLI/chat with scattered files; lacks visual 7-stage dashboard, media reviewer, and shot alignment UI |
 
-本项目内置了环境检测与依赖安装脚本，会自动检查 Node.js / pnpm，并按需安装视频流水线所需的 `ffmpeg` 与 `edge-tts`：
+---
+
+## Quick Start
+
+### Prerequisites
+- **Node.js `>= 24.22.3`** & **pnpm `11.x`**
+- **Optional local CLIs** (for full audio/video rendering & QC): `ffmpeg` / `ffprobe`, `edge-tts`, and project-level `Remotion`
+- **Local ports**: `127.0.0.1:3080` (Web UI & Agent Host), `127.0.0.1:3880` (Video Studio API, Media Preview & SSE)
+
+### One-Command Setup (macOS / Linux)
 
 ```bash
+git clone https://github.com/abelqiulu/abel-studio.git
+cd abel-studio
 chmod +x scripts/setup-abel-studio.sh
 ./scripts/setup-abel-studio.sh
 ```
 
-### 手动启动
+The setup script verifies Node.js & pnpm, installs `ffmpeg` and `edge-tts` if missing, installs workspace dependencies, and builds the app.
+
+### Launch
 
 ```bash
-# 1. 安装依赖
-pnpm install
-
-# 2. 全量构建
-pnpm run build
-
-# 3. 启动 abel-studio Web 工作台（默认监听 127.0.0.1:3080）
 node --import tsx/esm apps/cli/src/bin.ts web
 ```
 
+Open the printed `http://127.0.0.1:3080/?token=...` URL in your browser, configure any OpenAI / Anthropic / Gemini / DeepSeek compatible LLM key in **Settings → Models**, and right-click any workspace folder to mark it as a Video Project!
+
 ---
 
-## 致谢
+## Acknowledgements
 
-本项目基于 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 开源底座构建，遵循其上游开源协议。
+Built on the open-source plugin architecture of [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) and [Cordis](https://github.com/cordiverse/cordis).
