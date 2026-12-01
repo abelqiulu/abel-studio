@@ -158,6 +158,8 @@ const btnStyle = (primary = false): React.CSSProperties => ({
   fontWeight: 600,
   fontSize: 12,
   cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
 })
 
 const STATUS_META: Record<string, { label: string; color: string }> = {
@@ -188,6 +190,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const [selectedEp, setSelectedEp] = useState('')
   const [inspectStage, setInspectStage] = useState<string>('')
   const [newEpId, setNewEpId] = useState('')
+  const [showNewEp, setShowNewEp] = useState(false)
   const [newCharName, setNewCharName] = useState('')
   const [newSceneName, setNewSceneName] = useState('')
   const [feedback, setFeedback] = useState('')
@@ -380,6 +383,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
       body: JSON.stringify({ episodeId: id, title: id }),
     })
     setNewEpId('')
+    setShowNewEp(false)
     await loadAll(workspaceCwd)
     setSelectedEp(id)
     setInspectStage('topic')
@@ -613,29 +617,57 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
       {/* SUB-TAB 1: 7-STEP WORKFLOW DASHBOARD & INTERMEDIATE ARTIFACTS */}
       {initialized !== false && tab === 'dashboard' && (
         <div>
-          {/* Episode Bar */}
-          <div style={{ ...cardStyle, display: 'flex', gap: 6, alignItems: 'center' }}>
-            <select
-              value={selectedEp}
-              onChange={(e) => {
-                setSelectedEp(e.target.value)
-                const ep = episodes.find(x => x.episodeId === e.target.value)
-                if (ep) setInspectStage(ep.currentStage)
-              }}
-              style={{ ...inputStyle, width: 110, fontWeight: 600 }}
-            >
-              {episodes.length === 0 && <option value="">暂无剧集</option>}
-              {episodes.map(e => (
-                <option key={e.episodeId} value={e.episodeId}>{e.episodeId}</option>
-              ))}
-            </select>
-            <input
-              placeholder="新建剧集 ID（如 ep07）"
-              value={newEpId}
-              onChange={e => setNewEpId(e.target.value)}
-              style={inputStyle}
-            />
-            <button type="button" style={btnStyle(false)} onClick={() => void createEpisode()}>+ 新建</button>
+          {/* Episode Bar (project-level switcher & new episode trigger) */}
+          <div style={{ ...cardStyle, padding: '8px 10px' }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11, opacity: 0.68, whiteSpace: 'nowrap', flexShrink: 0 }}>当前剧集</span>
+              <select
+                value={selectedEp}
+                onChange={(e) => {
+                  setSelectedEp(e.target.value)
+                  const ep = episodes.find(x => x.episodeId === e.target.value)
+                  if (ep) setInspectStage(ep.currentStage)
+                }}
+                style={{ ...inputStyle, flex: 1, minWidth: 0, fontWeight: 600 }}
+              >
+                {episodes.length === 0 && <option value="">暂无剧集</option>}
+                {episodes.map(e => (
+                  <option key={e.episodeId} value={e.episodeId}>
+                    {e.title && e.title !== e.episodeId ? `${e.episodeId} · ${e.title}` : e.episodeId}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                style={btnStyle(false)}
+                onClick={() => {
+                  setShowNewEp(v => !v)
+                  if (!newEpId) {
+                    const nums = episodes
+                      .map(e => Number(e.episodeId.match(/\d+/)?.[0] ?? 0))
+                      .filter(n => n > 0)
+                    const nextNum = (nums.length > 0 ? Math.max(...nums) : episodes.length) + 1
+                    setNewEpId(`ep${String(nextNum).padStart(2, '0')}`)
+                  }
+                }}
+              >
+                {showNewEp ? '收起' : '+ 新建剧集'}
+              </button>
+            </div>
+            {showNewEp && (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(128,128,128,0.16)' }}>
+                <input
+                  placeholder="输入新剧集 ID（如 ep09）"
+                  value={newEpId}
+                  onChange={e => setNewEpId(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void createEpisode()
+                  }}
+                  style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+                />
+                <button type="button" style={btnStyle(true)} onClick={() => void createEpisode()}>创建并切换</button>
+              </div>
+            )}
           </div>
 
           {currentEpisode && (
