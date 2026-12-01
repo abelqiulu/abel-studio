@@ -1,4 +1,7 @@
-/** Native DeepSeek Harness (DSH) Video Production Harness: multi-project context, 7-stage human review, pluggable providers & bundled video skills. */
+/**
+ * Native DeepSeek Harness (DSH) Video Production Harness: multi-project context,
+ * 7-stage human review, pluggable providers & bundled video skills.
+ */
 
 import fs from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -90,11 +93,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   providers.registerTTS(new EdgeTTSProvider())
 
   const reviewGateway = new ReviewGateway()
-  let pipeline!: VideoPipeline
+  const pipeline = new VideoPipeline(store, reviewGateway, publicUrl)
   const webReviewer = new LocalWebReviewer(store, () => pipeline, port, () => {
     ctx.emit('system-prompt/change')
   })
-  pipeline = new VideoPipeline(store, reviewGateway, publicUrl)
 
   reviewGateway.register(new DshChatReviewChannel())
   reviewGateway.register(new WeChatWeComChannel(config.wechatWebhookUrl))
@@ -116,18 +118,18 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           .join('\n')
         const episodes = store.listEpisodes(defaultProject)
         const activeLine = episodes.length
-          ? episodes.map((e) => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
+          ? episodes.map(e => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
           : '- 暂无进行中的剧集（可用 video_pipeline_status 初始化）'
         return [
           `## 工作区全局视频上下文（${cfg.name} / id: ${cfg.id}）`,
-          `所有角色设定、整体素材、配音参数、模型路由与剧集记忆已由工作区全局上下文托管，可直接在此基础上推进 7 阶段视频流水线（每阶段提交前先跑机器质检，再调用 video_stage_submit 触发人工审核卡点）。`,
-          `### 人物形象与整体素材`,
+          '所有角色设定、整体素材、配音参数、模型路由与剧集记忆已由工作区全局上下文托管，可直接在此基础上推进 7 阶段视频流水线（每阶段提交前先跑机器质检，再调用 video_stage_submit 触发人工审核卡点）。',
+          '### 人物形象与整体素材',
           charLines,
-          `### 配音设定`,
+          '### 配音设定',
           voiceLines,
-          `### 模型路由`,
+          '### 模型路由',
           `- 编剧: ${cfg.models.scriptLLM.provider}/${cfg.models.scriptLLM.model} | 粗剪: ${cfg.models.roughcut.provider}/${cfg.models.roughcut.model} | 首尾帧生图: ${cfg.models.imageGen.provider}/${cfg.models.imageGen.model} | 视频生成: ${cfg.models.videoGen.provider}/${cfg.models.videoGen.model} | 配音: ${cfg.models.tts.provider}`,
-          `### 当前流水线进度`,
+          '### 当前流水线进度',
           activeLine,
           hydrated.episodeLogText ? `### 历史剧集记录摘要\n${hydrated.episodeLogText.slice(0, 1200)}` : '',
         ].filter(Boolean).join('\n\n')
@@ -221,7 +223,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
     },
     output: jsonOutput,
-    async execute({ workspaceDir, name: projName, description, template, initialEpisodeId, imageGenProvider, videoGenProvider, initialCharacters }): Promise<JsonValue> {
+    async execute({
+      workspaceDir,
+      name: projName,
+      description,
+      template,
+      initialEpisodeId,
+      imageGenProvider,
+      videoGenProvider,
+      initialCharacters,
+    }): Promise<JsonValue> {
       const opts: Parameters<typeof store.initWorkspaceProject>[1] = {}
       if (projName) opts.name = projName
       if (description) opts.description = description
@@ -273,7 +284,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
       providerEnv: {
         type: 'json',
-        description: '可选：将各多模态厂商 API Key / 环境变量安全写入该项目目录的 .env（如 { VOLC_ARK_API_KEY: "..." }）',
+        description: '可选：将各多模态厂商 API Key / 环境变量安全写入该项目目录的 .env（如 { ARK_API_KEY: "..." }，写入后立即生效无需重启）',
       },
       appendEpisodeLog: {
         type: 'string',
@@ -346,7 +357,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
       ctx.emit('system-prompt/change')
       webReviewer.broadcast({ type: 'workspace_updated', cwd: saved.workspaceDir, projectId: saved.id, at: new Date().toISOString() })
-      return { ok: true, workspaceDir: saved.workspaceDir, logUpdated, config: saved } as unknown as JsonValue
+      return { ok: true, workspaceDir: saved.workspaceDir, envKeysWritten, logUpdated, config: saved } as unknown as JsonValue
     },
   }))
 
@@ -483,7 +494,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       const project = store.loadProject(pid)
       const state = store.loadOrCreateEpisode(pid, episodeId)
       const imgProvider = providers.getImage(project.models.imageGen.provider)
-      const allRefs = Object.values(project.characters).flatMap((c) => c.referenceImages)
+      const allRefs = Object.values(project.characters).flatMap(c => c.referenceImages)
       const list = shots as unknown as ShotSpec[]
       const results: Array<{ shotId: string; start?: string | undefined; end?: string | undefined }> = []
 
@@ -498,6 +509,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             aspectRatio: '16:9',
             outputPath: startPath,
             model: project.models.imageGen,
+            workspaceDir: project.workspaceDir,
           })
           shot.startFramePath = startPath
         }
@@ -509,6 +521,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             aspectRatio: '16:9',
             outputPath: endPath,
             model: project.models.imageGen,
+            workspaceDir: project.workspaceDir,
           })
           shot.endFramePath = endPath
         }
@@ -557,6 +570,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             durationSec: shot.durationSec,
             outputPath: outMp4,
             model: project.models.videoGen,
+            workspaceDir: project.workspaceDir,
           })
           shot.taskId = sub.taskId
           shot.clipPath = outMp4
@@ -564,7 +578,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           outputs.push({ shotId: shot.id, ...sub })
         } else {
           if (!shot.taskId) continue
-          const polled = await vidProvider.poll(shot.taskId, outMp4, project.models.videoGen)
+          const polled = await vidProvider.poll(shot.taskId, outMp4, project.models.videoGen, project.workspaceDir)
           if (polled.status === 'succeeded') shot.status = 'ready'
           outputs.push({ shotId: shot.id, ...polled })
         }
@@ -609,8 +623,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           streams?: Array<{ codec_type?: string; r_frame_rate?: string; nb_frames?: string }>
         }
         durationSec = parsed.format?.duration ? Number(parsed.format.duration) : undefined
-        const vStream = parsed.streams?.find((s) => s.codec_type === 'video')
-        const aStream = parsed.streams?.find((s) => s.codec_type === 'audio')
+        const vStream = parsed.streams?.find(s => s.codec_type === 'video')
+        const aStream = parsed.streams?.find(s => s.codec_type === 'audio')
         if (!vStream) issues.push({ severity: 'error', code: 'NO_VIDEO_STREAM', message: 'No video stream detected' })
         if (!aStream) issues.push({ severity: 'warning', code: 'NO_AUDIO_STREAM', message: 'No audio stream detected' })
         if (vStream?.r_frame_rate?.includes('/')) {
@@ -622,7 +636,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         issues.push({ severity: 'warning', code: 'FFPROBE_UNAVAILABLE', message: 'ffprobe not found in PATH' })
       }
       return {
-        passed: !issues.some((i) => i.severity === 'error'),
+        passed: !issues.some(i => i.severity === 'error'),
         checkedAt: new Date().toISOString(),
         videoPath,
         durationSec,
