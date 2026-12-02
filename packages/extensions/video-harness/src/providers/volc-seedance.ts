@@ -30,20 +30,34 @@ export class VolcSeedanceProvider implements VideoProvider {
     const ratio = input.aspectRatio || (input.model.options?.aspectRatio as string) || '16:9'
     const res = input.resolution || (input.model.options?.resolution as string) || '720p'
     const dur = Math.max(3, Math.min(12, Math.round(input.durationSec || 5)))
+    const hasFirstFrame = Boolean(input.firstFrame && fs.existsSync(input.firstFrame))
+    const hasLastFrame = Boolean(input.lastFrame && fs.existsSync(input.lastFrame))
+    const isImageGuided = hasFirstFrame || hasLastFrame
+
+    // Seedance 2.5 rejects `--ratio` with HTTP 400 when first_frame / last_frame images are attached.
+    const cleanPrompt = isImageGuided
+      ? input.prompt.replace(/\s*--ratio\s+\S+/g, '').trim()
+      : input.prompt.trim()
+    const flags = isImageGuided
+      ? `--dur ${dur} --rs ${res}`
+      : `--ratio ${ratio} --dur ${dur} --rs ${res}`
 
     const content: Array<Record<string, unknown>> = [
       {
         type: 'text',
-        text: `${input.prompt} --ratio ${ratio} --dur ${dur} --rs ${res}`,
-      },
-      {
-        type: 'image_url',
-        image_url: { url: fileToDataUrl(input.firstFrame) },
-        role: 'first_frame',
+        text: `${cleanPrompt} ${flags}`,
       },
     ]
 
-    if (input.lastFrame && fs.existsSync(input.lastFrame)) {
+    if (hasFirstFrame) {
+      content.push({
+        type: 'image_url',
+        image_url: { url: fileToDataUrl(input.firstFrame) },
+        role: 'first_frame',
+      })
+    }
+
+    if (hasLastFrame && input.lastFrame) {
       content.push({
         type: 'image_url',
         image_url: { url: fileToDataUrl(input.lastFrame) },

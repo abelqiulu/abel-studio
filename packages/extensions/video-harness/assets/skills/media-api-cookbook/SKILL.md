@@ -42,7 +42,8 @@ curl -sS -X POST "${ARK_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}/imag
 
 ### 2.1 提交任务
 - 接口：`POST ${ARK_BASE_URL}/contents/generations/tasks`
-- 时长范围通常为 `3`–`12` 秒；常用参数拼在 `text` 末尾：`--ratio 16:9 --dur 5 --rs 720p`。
+- 时长范围通常为 `3`–`12` 秒；常用参数拼在 `text` 末尾：`--dur 5 --rs 720p`。
+- **重要（Seedance 2.5 约束）**：使用 `first_frame` / `last_frame` 图生视频或首尾帧模式时，**严禁传 `--ratio`**（画幅由首帧图片决定，传 `--ratio` 会直接返回 HTTP 400）；仅纯文生视频模式才传 `--ratio 16:9`。
 - `content` 中的图片项通过 `role` 区分 `first_frame` 与 `last_frame`（可选）。
 
 ```bash
@@ -50,11 +51,11 @@ curl -sS -X POST "${ARK_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}/cont
   -H "Authorization: Bearer ${ARK_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<videoGen.model，例如 doubao-seedance-2-5-flash-261115>",
+    "model": "<videoGen.model，例如 doubao-seedance-2-5-260628>",
     "content": [
       {
         "type": "text",
-        "text": "镜头动作与运镜描述... --ratio 16:9 --dur 5 --rs 720p"
+        "text": "镜头动作与运镜描述... --dur 5 --rs 720p"
       },
       {
         "type": "image_url",
