@@ -237,7 +237,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             '1. **④ 首尾帧审核通过后**：若本集过审首尾帧中出现**新角色**或**可复用常驻场景/风格**，'
               + '调用 `video_update_context`（`upsertCharacter` / `upsertScene`）沉淀到全局（老角色已锁定设定默认不覆盖）。',
             '2. **⑦ 成片交付阶段**：提交 `final` 前调用 `video_update_context` 的 `appendEpisodeLog` '
-              + '记录本集摘要、知识点与下集悬念，并补齐本集确认的新角色/新场景/新音色。',
+              + '记录本集摘要、知识点与下集悬念，并补齐本集确认的新角色/新场景/新音色。视频交付无需执行 `git` 检查或提交操作，直接核对终版 MP4、撰写发布标题简介并提交 `final` 即可。',
           ].join('\n'),
           '### 人物形象与整体素材',
           charLines || '- 暂无全局角色（可在 ④ 首尾帧过审后自动沉淀）',
