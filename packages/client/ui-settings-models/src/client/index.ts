@@ -7,6 +7,8 @@
  * packages/client/AGENTS.md.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SyncedConfig } from '@deepseek-ai/dsh-client-config'
+import type { ModelsConfig } from '../types.ts'
 // Type-only: pulls the shell's SlotMap merge (the 'settings.section' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
@@ -66,9 +68,9 @@ export const inject = [
  * the ledger, wire its store to the connection, and keep it fresh on every
  * pushed invalidation (settings, credentials, or provider topology).
  * @param ctx - client root context.
- * @param config - Host-synced credential-onboarding choice, followed live until the official-DeepSeek step mounts.
+ * @param _config - Host-synced credential-onboarding choice, kept on the signature to match Host Config sync.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: ClientContext, _config?: SyncedConfig<ModelsConfig>): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-models: copy dictionaries')
 
   const schema = createSettingsSchemaOperations(ctx.settingsSchema)
