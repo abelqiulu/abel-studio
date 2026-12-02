@@ -18,6 +18,8 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { parse as parseYaml } from 'yaml'
 import { ProjectStore } from './core/project-store.js'
 import { VideoPipeline } from './core/pipeline.js'
+import { buildMediaEnv, resolveMediaBinaries, runAutoQc } from './core/media-binaries.js'
+import { generatePreviewFrames, resolveRemotionBin } from './core/preview-frames.js'
 import type { AutoQcReport, ShotSpec, StageName } from './core/types.js'
 import { MediaProviderRegistry } from './providers/registry.js'
 import { VolcSeedanceProvider } from './providers/volc-seedance.js'
@@ -195,6 +197,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         const apiExamplesLine = fs.existsSync(apiExamplesPath)
           ? `- 自定义 API 调用示例（调试/换模型优先参考）: ${apiExamplesPath}`
           : ''
+        const mediaBins = resolveMediaBinaries(cfg.workspaceDir, [cfg.remotionTemplateDir])
+        const mediaBinsLine = (mediaBins.ffmpeg || mediaBins.ffprobe)
+          ? `- 媒体二进制（已自动托管）: ffmpeg=${mediaBins.ffmpeg ?? '未检测到'} | ffprobe=${mediaBins.ffprobe ?? '未检测到（video_auto_qc 自动走纯 TS 解析兜底）'}`
+          : ''
         const episodes = store.listEpisodes(defaultProject)
         const activeLine = episodes.length
           ? episodes.map(e => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
@@ -209,6 +215,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             '3. 在人工审核通过前，**严禁**提前执行下一阶段任务（脚本/配音/生图/生视频/渲染）、**严禁**轮询 `video_pipeline_status`、**严禁**代替用户调用 `video_review_decide`。',
             '4. **② 梗概对白**提交审核前，须在摘要与文档中明确列出**核心知识点展开深度**与**镜头视觉形式分配**（哪些镜头用 `story` 生图/动画，哪些用 `card` 卡片），减少粗剪返工。',
             '5. **④ 首尾帧 / ⑤ 动画镜头**直接调用 `video_generate_keyframes` / `video_generate_clips`（内置并发与断点续跑），不要手写临时生图脚本或 `sleep` 轮询。',
+            '6. **③ 粗剪 / ⑥ 精剪渲染与抽检**优先调用 `video_render_remotion`（自动注入 `ffmpeg`/`ffprobe`、完成渲染 + `video_auto_qc` + 网格总览图）或 `video_preview_frames`（批量抽帧拼成 1–2 张网格总览图），用 `read_image` 核对总览图即可，避免连调数十次 `read_image` 撑爆上下文。',
           ].join('\n'),
           [
             '### 每集资产自动沉淀规则',
@@ -225,6 +232,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           '### 模型路由',
           [
             `- 编剧: ${cfg.models.scriptLLM.provider}/${cfg.models.scriptLLM.model} | 粗剪: ${cfg.models.roughcut.provider}/${cfg.models.roughcut.model} | 首尾帧生图: ${cfg.models.imageGen.provider}/${cfg.models.imageGen.model} | 视频生成: ${cfg.models.videoGen.provider}/${cfg.models.videoGen.model} | 配音: ${cfg.models.tts.provider}`,
+            mediaBinsLine,
             apiExamplesLine,
           ].filter(Boolean).join('\n'),
           '### 当前流水线进度',
@@ -295,11 +303,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     isConcurrencySafe: () => true,
     async execute({ projectId }): Promise<JsonValue> {
       const pid = projectId || defaultProject
+      const context = store.hydrateContext(pid)
       return toLosslessJson({
         availableProjects: store.listProjects(),
         providers: providers.listAll(),
         reviewChannels: reviewGateway.listChannels(),
-        context: store.hydrateContext(pid),
+        mediaBinaries: resolveMediaBinaries(context.config.workspaceDir, [context.config.remotionTemplateDir]),
+        context,
       })
     },
   }))
@@ -818,58 +828,194 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   ctx.tools.register(defineTool({
     name: 'video_auto_qc',
-    description: '视频机器质检：检查 MP4 文件完整性、时长、帧率与音视频轨道，返回结构化质检报告。',
+    description: '视频机器质检：检查 MP4 文件完整性、时长、帧率与音视频轨道；自动复用 PATH/Remotion 内置 ffprobe，无 ffprobe 时自动走纯 TS MP4 解析兜底。',
     parameters: {
       videoPath: { type: 'string', required: true, description: '待检 MP4 路径' },
+      projectId: { type: 'string', description: '可选：项目 ID 或工作区路径，用于探测 Remotion 内置 ffprobe' },
     },
     output: jsonOutput,
     isConcurrencySafe: () => true,
-    async execute({ videoPath }): Promise<JsonValue> {
-      const issues: AutoQcReport['issues'] = []
-      if (!fs.existsSync(videoPath)) {
-        return toLosslessJson({
-          passed: false,
-          checkedAt: new Date().toISOString(),
-          videoPath,
-          issues: [{ severity: 'error', code: 'FILE_MISSING', message: `File not found: ${videoPath}` }],
+    async execute({ videoPath, projectId }): Promise<JsonValue> {
+      let workspaceDir: string | undefined
+      let remotionTemplateDir: string | undefined
+      try {
+        const proj = store.loadProject(projectId || defaultProject)
+        workspaceDir = proj.workspaceDir
+        remotionTemplateDir = proj.remotionTemplateDir
+      } catch {
+        workspaceDir = path.dirname(videoPath)
+      }
+      const report = await runAutoQc(videoPath, workspaceDir, [remotionTemplateDir])
+      return toLosslessJson(report)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_preview_frames',
+    description:
+      '批量抽帧并自动拼成 1–2 张 3×3 网格总览图（Contact Sheet）：支持对已渲染 MP4 等间隔抽帧，或对 Remotion 工程按帧号并发渲染 still 并拼图。调用后只需 read_image 查看返回的 contactSheets，避免连调数十次 read_image 撑爆上下文。',
+    parameters: {
+      projectId: { type: 'string', description: `可选：项目 ID（默认 ${defaultProject}）` },
+      episodeId: { type: 'string', description: '可选：剧集 ID（用于默认输出到 episodes/<ep>/qc）' },
+      videoPath: { type: 'string', description: '模式 A：待抽帧 MP4 绝对路径' },
+      remotionDir: { type: 'string', description: '模式 B：Remotion 工程目录绝对路径' },
+      compositionId: { type: 'string', description: '模式 B：Remotion Composition ID（与 remotionDir 同用）' },
+      frames: { type: 'array', items: { type: 'number' }, description: '模式 B 可选：要渲染的帧号数组（最多 24 帧）' },
+      count: { type: 'number', description: '模式 A 可选：MP4 等间隔抽帧数量（默认 9，范围 1–24）' },
+      outputDir: { type: 'string', description: '可选：总览图输出目录（默认 episodes/<ep>/qc 或视频同目录 qc/）' },
+      concurrency: { type: 'number', description: '可选：并发数（MP4 默认 4，Remotion 默认 3，上限 6）' },
+      tileWidth: { type: 'number', description: '可选：单格宽度像素（默认 480，范围 240–960）' },
+    },
+    output: jsonOutput,
+    async execute({
+      projectId,
+      episodeId,
+      videoPath,
+      remotionDir,
+      compositionId,
+      frames,
+      count,
+      outputDir,
+      concurrency,
+      tileWidth,
+    }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      let workspaceDir: string | undefined
+      let remotionTemplateDir: string | undefined
+      let defaultOutDir: string | undefined
+      try {
+        const proj = store.loadProject(pid)
+        workspaceDir = proj.workspaceDir
+        remotionTemplateDir = proj.remotionTemplateDir
+        if (episodeId) {
+          const st = store.loadOrCreateEpisode(pid, episodeId)
+          defaultOutDir = path.join(st.episodeDir, 'qc')
+        }
+      } catch {
+        workspaceDir = remotionDir || (videoPath ? path.dirname(videoPath) : undefined)
+      }
+
+      const resolvedOutputDir = outputDir
+        || defaultOutDir
+        || path.join(videoPath ? path.dirname(videoPath) : (remotionDir || process.cwd()), 'qc')
+
+      const res = await generatePreviewFrames({
+        videoPath,
+        remotionDir,
+        compositionId,
+        frames,
+        count,
+        outputDir: resolvedOutputDir,
+        workspaceDir,
+        extraSearchDirs: [remotionTemplateDir],
+        concurrency,
+        tileWidth,
+      })
+      return toLosslessJson(res)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'video_render_remotion',
+    description:
+      'Remotion 一键渲染 + 机器质检 + 关键帧网格总览一体化：自动注入托管的 ffmpeg/ffprobe 环境变量，执行 remotion render，完成后自动跑 video_auto_qc 并生成 3×3 关键帧总览图。',
+    parameters: {
+      projectId: { type: 'string', description: `可选：项目 ID（默认 ${defaultProject}）` },
+      episodeId: { type: 'string', description: '可选：剧集 ID（用于广播进度与默认 qc 输出目录）' },
+      remotionDir: { type: 'string', required: true, description: 'Remotion 工程目录绝对路径' },
+      compositionId: { type: 'string', required: true, description: 'Remotion Composition ID' },
+      outputPath: { type: 'string', required: true, description: '输出 MP4 路径（绝对路径或相对 remotionDir）' },
+      stage: { type: 'string', enum: ['roughcut', 'assembly', 'final'], description: '可选：当前渲染所属阶段（用于通知工作台刷新）' },
+      extraArgs: { type: 'array', items: { type: 'string' }, description: '可选：透传给 remotion render 的额外 CLI 参数（如 ["--concurrency=4"]）' },
+      runQc: { type: 'boolean', description: '渲染完成后是否自动执行 video_auto_qc（默认 true）' },
+      previewCount: { type: 'number', description: '渲染完成后自动抽帧拼总览图的帧数（默认 9；传 0 跳过抽帧）' },
+    },
+    output: jsonOutput,
+    async execute({
+      projectId,
+      episodeId,
+      remotionDir,
+      compositionId,
+      outputPath,
+      stage,
+      extraArgs,
+      runQc,
+      previewCount,
+    }): Promise<JsonValue> {
+      const pid = projectId || defaultProject
+      let workspaceDir: string | undefined
+      let remotionTemplateDir: string | undefined
+      let qcDir: string | undefined
+      try {
+        const proj = store.loadProject(pid)
+        workspaceDir = proj.workspaceDir
+        remotionTemplateDir = proj.remotionTemplateDir
+        if (episodeId) {
+          const st = store.loadOrCreateEpisode(pid, episodeId)
+          qcDir = path.join(st.episodeDir, 'qc')
+        }
+      } catch {
+        workspaceDir = remotionDir
+      }
+
+      if (!fs.existsSync(remotionDir)) {
+        throw new Error(`video_render_remotion: remotionDir not found: ${remotionDir}`)
+      }
+      const resolvedOutput = path.isAbsolute(outputPath) ? outputPath : path.resolve(remotionDir, outputPath)
+      fs.mkdirSync(path.dirname(resolvedOutput), { recursive: true })
+
+      const mediaBinaries = resolveMediaBinaries(workspaceDir, [remotionTemplateDir, remotionDir])
+      const env = buildMediaEnv(mediaBinaries)
+      const { cmd, prefixArgs } = resolveRemotionBin(remotionDir)
+
+      const renderArgs = [...prefixArgs, 'render', compositionId, resolvedOutput, ...(extraArgs ?? [])]
+      const { stdout, stderr } = await execFileAsync(cmd, renderArgs, {
+        cwd: remotionDir,
+        env,
+        maxBuffer: 32 * 1024 * 1024,
+      })
+
+      const qcReport = runQc === false
+        ? undefined
+        : await runAutoQc(resolvedOutput, workspaceDir, [remotionTemplateDir, remotionDir])
+
+      const count = previewCount === undefined ? 9 : Math.max(0, Math.floor(previewCount))
+      let preview: Awaited<ReturnType<typeof generatePreviewFrames>> | undefined
+      let previewWarning: string | undefined
+      if (count > 0) {
+        try {
+          preview = await generatePreviewFrames({
+            videoPath: resolvedOutput,
+            count,
+            outputDir: qcDir || path.join(path.dirname(resolvedOutput), 'qc'),
+            workspaceDir,
+            extraSearchDirs: [remotionTemplateDir, remotionDir],
+          })
+        } catch (err) {
+          previewWarning = err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      if (workspaceDir && episodeId) {
+        webReviewer.broadcast({
+          type: 'pipeline_updated',
+          cwd: workspaceDir,
+          projectId: pid,
+          episodeId,
+          stage: (stage as StageName | undefined) ?? 'assembly',
+          at: new Date().toISOString(),
         })
       }
-      const stat = fs.statSync(videoPath)
-      if (stat.size < 10_000) {
-        issues.push({ severity: 'error', code: 'FILE_TOO_SMALL', message: `Video size only ${stat.size} bytes` })
-      }
-      let durationSec: number | undefined
-      let fps: number | undefined
-      let frameCount: number | undefined
-      try {
-        const { stdout } = await execFileAsync('ffprobe', [
-          '-v', 'quiet', '-print_format', 'json', '-show_streams', '-show_format', videoPath,
-        ])
-        const parsed = JSON.parse(stdout) as {
-          format?: { duration?: string }
-          streams?: Array<{ codec_type?: string; r_frame_rate?: string; nb_frames?: string }>
-        }
-        durationSec = parsed.format?.duration ? Number(parsed.format.duration) : undefined
-        const vStream = parsed.streams?.find(s => s.codec_type === 'video')
-        const aStream = parsed.streams?.find(s => s.codec_type === 'audio')
-        if (!vStream) issues.push({ severity: 'error', code: 'NO_VIDEO_STREAM', message: 'No video stream detected' })
-        if (!aStream) issues.push({ severity: 'warning', code: 'NO_AUDIO_STREAM', message: 'No audio stream detected' })
-        if (vStream?.r_frame_rate?.includes('/')) {
-          const [num, den] = vStream.r_frame_rate.split('/').map(Number)
-          if (num && den) fps = Number((num / den).toFixed(2))
-        }
-        if (vStream?.nb_frames) frameCount = Number(vStream.nb_frames)
-      } catch {
-        issues.push({ severity: 'warning', code: 'FFPROBE_UNAVAILABLE', message: 'ffprobe not found in PATH' })
-      }
+
       return toLosslessJson({
-        passed: !issues.some(i => i.severity === 'error'),
-        checkedAt: new Date().toISOString(),
-        videoPath,
-        durationSec,
-        fps,
-        frameCount,
-        issues,
+        ok: true,
+        outputPath: resolvedOutput,
+        mediaBinaries,
+        qcReport,
+        contactSheets: preview?.contactSheets ?? [],
+        timestampsSec: preview?.timestampsSec,
+        previewWarning,
+        logTail: (stdout || stderr).trim().split(/\r?\n/).slice(-12).join('\n'),
       })
     },
   }))
