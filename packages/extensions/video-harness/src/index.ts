@@ -52,7 +52,7 @@ export interface ResolvedConfig extends Config {
 export const Config: z<Config, ResolvedConfig> = z.object({
   projectsRoot: z.string().min(1),
   skillsRoot: z.string().min(1),
-  defaultProject: z.string().default('tuantuan'),
+  defaultProject: z.string().default(''),
   reviewerPort: z.number().default(3880),
   reviewerPublicUrl: z.string(),
   autoStartReviewer: z.boolean().default(true),
@@ -151,7 +151,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ?? fileURLToPath(new URL('../assets/projects/', import.meta.url))
   const skillsRoot = config.skillsRoot
     ?? fileURLToPath(new URL('../assets/skills/', import.meta.url))
-  const defaultProject = config.defaultProject || 'tuantuan'
+  const defaultProject = config.defaultProject || ''
+  const resolveProjectTarget = (explicit?: string, sessionCwd?: string): string => {
+    const target = explicit?.trim() || sessionCwd?.trim() || defaultProject
+    if (!target) {
+      throw new Error('video-harness: missing projectId or active session workspace directory; initialize with video_init_project first')
+    }
+    return target
+  }
   const port = config.reviewerPort || Number(process.env.REVIEWER_PORT || 3880)
   const publicUrl = config.reviewerPublicUrl || process.env.REVIEWER_PUBLIC_URL || `http://127.0.0.1:${port}`
 
@@ -173,13 +180,20 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   reviewGateway.register(new WeChatWeComChannel(config.wechatWebhookUrl))
   reviewGateway.register(webReviewer)
 
-  // 0. Automatically inject Workspace Global Context (characters, assets, voices, models, history) into every Agent's System Prompt
+  // 0. Automatically inject Workspace Global Context (characters, assets, voices, models, history) for video-project workspaces
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'video-workspace-context',
     order: 65,
-    text: () => {
+    text: ({ session }) => {
       try {
-        const hydrated = store.hydrateContext(defaultProject)
+        const sessionCwd = session?.header?.cwd
+        const target = sessionCwd && store.hasWorkspaceProject(sessionCwd)
+          ? sessionCwd
+          : (defaultProject && (store.hasWorkspaceProject(defaultProject) || store.listProjects().includes(defaultProject))
+            ? defaultProject
+            : '')
+        if (!target) return ''
+        const hydrated = store.hydrateContext(target)
         const cfg = hydrated.config
         const charLines = Object.entries(cfg.characters)
           .map(([k, c]) => `- **${k}**: ${c.appearancePrompt}\n  参考图: ${c.referenceImages.join(', ')}`)
@@ -201,7 +215,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         const mediaBinsLine = (mediaBins.ffmpeg || mediaBins.ffprobe)
           ? `- 媒体二进制（已自动托管）: ffmpeg=${mediaBins.ffmpeg ?? '未检测到'} | ffprobe=${mediaBins.ffprobe ?? '未检测到（video_auto_qc 自动走纯 TS 解析兜底）'}`
           : ''
-        const episodes = store.listEpisodes(defaultProject)
+        const episodes = store.listEpisodes(target)
         const activeLine = episodes.length
           ? episodes.map(e => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
           : '- 暂无进行中的剧集（可用 video_pipeline_status 初始化）'
@@ -216,6 +230,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             '4. **② 梗概对白**提交审核前，须在摘要与文档中明确列出**核心知识点展开深度**与**镜头视觉形式分配**（哪些镜头用 `story` 生图/动画，哪些用 `card` 卡片），减少粗剪返工。',
             '5. **④ 首尾帧 / ⑤ 动画镜头**直接调用 `video_generate_keyframes` / `video_generate_clips`（内置并发与断点续跑），不要手写临时生图脚本或 `sleep` 轮询。',
             '6. **③ 粗剪 / ⑥ 精剪渲染与抽检**优先调用 `video_render_remotion`（自动注入 `ffmpeg`/`ffprobe`、完成渲染 + `video_auto_qc` + 网格总览图）或 `video_preview_frames`（批量抽帧拼成 1–2 张网格总览图），用 `read_image` 核对总览图即可，避免连调数十次 `read_image` 撑爆上下文。',
+            '7. **打回/回退后先盘点现有资产**：每一步处于 `revision_requested` 或回退后重新推进时，先检查 `episodes/<ep>/state.json` 与磁盘已有产物（配音 WAV、首尾帧 PNG、动画镜头 MP4），未受修改影响的资产直接复用，仅增量重做受影响或标记 `needs_redo` 的部分。',
           ].join('\n'),
           [
             '### 每集资产自动沉淀规则',
@@ -297,12 +312,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     name: 'video_project_context',
     description: '读取指定视频项目的完整上下文（人物外观与参考图、配音参数、剧集历史、制作准则、绑定的粗剪/生图/视频模型与审核通道）。',
     parameters: {
-      projectId: { type: 'string', description: `项目 ID（默认 ${defaultProject}）` },
+      projectId: { type: 'string', description: '项目 ID 或工作区绝对路径（默认当前会话工作区）' },
     },
     output: jsonOutput,
     isConcurrencySafe: () => true,
-    async execute({ projectId }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    async execute({ projectId }, exec): Promise<JsonValue> {
+      const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
       const context = store.hydrateContext(pid)
       return toLosslessJson({
         availableProjects: store.listProjects(),
@@ -321,7 +336,6 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       workspaceDir: { type: 'string', required: true, description: '目标工作区绝对路径' },
       name: { type: 'string', description: '视频项目名称' },
       description: { type: 'string', description: '项目画风或定位简介' },
-      template: { type: 'string', enum: ['blank', 'tuantuan'], description: '模版：blank（空白）或 tuantuan（团团绘本科普模版）' },
       initialEpisodeId: { type: 'string', description: '首集 ID，默认 ep01' },
       imageGenProvider: { type: 'string', description: '首尾帧生图提供者，如 volc-seedream 或 manual-import' },
       videoGenProvider: { type: 'string', description: '视频生成提供者，如 volc-seedance 或 manual-flow' },
@@ -335,7 +349,6 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       workspaceDir,
       name: projName,
       description,
-      template,
       initialEpisodeId,
       imageGenProvider,
       videoGenProvider,
@@ -344,7 +357,6 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       const opts: Parameters<typeof store.initWorkspaceProject>[1] = {}
       if (projName) opts.name = projName
       if (description) opts.description = description
-      if (template === 'blank' || template === 'tuantuan') opts.template = template
       if (initialEpisodeId) opts.initialEpisodeId = initialEpisodeId
       if (imageGenProvider) opts.imageGenProvider = imageGenProvider
       if (videoGenProvider) opts.videoGenProvider = videoGenProvider
@@ -420,8 +432,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       updateModels,
       providerEnv,
       appendEpisodeLog,
-    }): Promise<JsonValue> {
-      const target = workspaceDir || defaultProject
+    }, exec): Promise<JsonValue> {
+      const target = resolveProjectTarget(workspaceDir, exec?.agent?.session?.header?.cwd)
       const cfg = store.loadProject(target)
 
       if (upsertCharacter) {
@@ -526,14 +538,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     name: 'video_pipeline_status',
     description: '查看或初始化某集的 7 阶段视频制作状态机（选题→梗概→粗剪→首尾帧→动画镜头→精剪→成片）。',
     parameters: {
-      projectId: { type: 'string', description: `项目 ID（默认 ${defaultProject}）` },
+      projectId: { type: 'string', description: '项目 ID 或工作区绝对路径（默认当前会话工作区）' },
       episodeId: { type: 'string', required: true, description: '剧集 ID，例如 ep07' },
       title: { type: 'string', description: '可选：新集标题' },
     },
     output: jsonOutput,
     isConcurrencySafe: () => true,
-    async execute({ projectId, episodeId, title }): Promise<JsonValue> {
-      return toLosslessJson(store.loadOrCreateEpisode(projectId || defaultProject, episodeId, title))
+    async execute({ projectId, episodeId, title }, exec): Promise<JsonValue> {
+      return toLosslessJson(store.loadOrCreateEpisode(resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd), episodeId, title))
     },
   }))
 
@@ -551,10 +563,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       title: { type: 'string' },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, stage, summary, artifacts, qcReport, title }): Promise<JsonValue> {
+    async execute({ projectId, episodeId, stage, summary, artifacts, qcReport, title }, exec): Promise<JsonValue> {
       const stageName = stage as StageName
       const res = await pipeline.submitStage({
-        projectId: projectId || defaultProject,
+        projectId: resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd),
         episodeId,
         stage: stageName,
         summary,
@@ -590,9 +602,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       rollbackToStage: { type: 'string', enum: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'], description: '打回时可选回退到的前置阶段' },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, stage, action, feedback, redoShotIds, rollbackToStage }): Promise<JsonValue> {
+    async execute({ projectId, episodeId, stage, action, feedback, redoShotIds, rollbackToStage }, exec): Promise<JsonValue> {
+      const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
       const st = pipeline.applyDecision({
-        projectId: projectId || defaultProject,
+        projectId: pid,
         episodeId,
         stage: stage as StageName,
         action: action as 'approve' | 'reject',
@@ -605,7 +618,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       })
       webReviewer.broadcast({
         type: 'review_decided',
-        projectId: projectId || defaultProject,
+        projectId: pid,
         episodeId,
         stage,
         summary: action === 'approve' ? '审核已通过' : (feedback || '已打回返工'),
@@ -624,8 +637,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       dialogue: { type: 'json', required: true, description: '二维数组：[["豆豆","台词1"],["小禾","台词2"]]' },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, dialogue }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    async execute({ projectId, episodeId, dialogue }, exec): Promise<JsonValue> {
+      const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
       const project = store.loadProject(pid)
       const state = store.loadOrCreateEpisode(pid, episodeId)
       const tts = providers.getTTS(project.models.tts.provider)
@@ -676,8 +689,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, shots, overwrite, concurrency }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    async execute({ projectId, episodeId, shots, overwrite, concurrency }, exec): Promise<JsonValue> {
+      const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
       const project = store.loadProject(pid)
       const state = store.loadOrCreateEpisode(pid, episodeId)
       const imgProvider = providers.getImage(project.models.imageGen.provider)
@@ -774,20 +787,22 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   ctx.tools.register(defineTool({
     name: 'video_generate_clips',
-    description: '调用项目配置的 videoGen 模型（如火山方舟 Seedance 或 manual-flow）批量或按 shotIds 单镜生成真动画 MP4。',
+    description: '调用项目配置的 videoGen 模型（如火山方舟 Seedance 或 manual-flow）批量或按 shotIds 单镜生成真动画 MP4；submit 时默认跳过磁盘已存在且未标记 needs_redo 的成片以复用资产。',
     parameters: {
       projectId: { type: 'string' },
       episodeId: { type: 'string', required: true },
       action: { type: 'string', required: true, enum: ['submit', 'poll'] },
-      shotIds: { type: 'array', items: { type: 'string' } },
+      shotIds: { type: 'array', items: { type: 'string' }, description: '可选：仅针对指定镜头 ID 列表提交或轮询' },
+      overwrite: { type: 'boolean', description: '默认 false：submit 时跳过磁盘已存在（>10KB）且非 needs_redo 的镜头；传 true 强制重生成' },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, action, shotIds }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    async execute({ projectId, episodeId, action, shotIds, overwrite }, exec): Promise<JsonValue> {
+      const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
       const project = store.loadProject(pid)
       const state = store.loadOrCreateEpisode(pid, episodeId)
       const vidProvider = providers.getVideo(project.models.videoGen.provider)
-      const filter = shotIds ? new Set(shotIds) : null
+      const filter = shotIds && shotIds.length > 0 ? new Set(shotIds) : null
+      const forceOverwrite = overwrite === true
       const outputs: unknown[] = []
 
       for (const shot of state.shots) {
@@ -796,6 +811,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         const outMp4 = path.join(state.episodeDir, 'clips', `${shot.id}.mp4`)
 
         if (action === 'submit') {
+          const hasExistingClip = fs.existsSync(outMp4) && fs.statSync(outMp4).size > 10_000
+          if (!forceOverwrite && !filter && shot.status !== 'needs_redo' && hasExistingClip) {
+            shot.clipPath = outMp4
+            shot.status = 'ready'
+            outputs.push({ shotId: shot.id, status: 'ready', reused: true, path: outMp4 })
+            continue
+          }
           if (!shot.startFramePath || !shot.videoPrompt) {
             outputs.push({ shotId: shot.id, error: 'Missing startFramePath or videoPrompt' })
             continue
@@ -835,11 +857,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     },
     output: jsonOutput,
     isConcurrencySafe: () => true,
-    async execute({ videoPath, projectId }): Promise<JsonValue> {
+    async execute({ videoPath, projectId }, exec): Promise<JsonValue> {
       let workspaceDir: string | undefined
       let remotionTemplateDir: string | undefined
       try {
-        const proj = store.loadProject(projectId || defaultProject)
+        const proj = store.loadProject(resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd))
         workspaceDir = proj.workspaceDir
         remotionTemplateDir = proj.remotionTemplateDir
       } catch {
@@ -855,7 +877,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     description:
       '批量抽帧并自动拼成 1–2 张 3×3 网格总览图（Contact Sheet）：支持对已渲染 MP4 等间隔抽帧，或对 Remotion 工程按帧号并发渲染 still 并拼图。调用后只需 read_image 查看返回的 contactSheets，避免连调数十次 read_image 撑爆上下文。',
     parameters: {
-      projectId: { type: 'string', description: `可选：项目 ID（默认 ${defaultProject}）` },
+      projectId: { type: 'string', description: '可选：项目 ID 或工作区绝对路径（默认当前会话工作区）' },
       episodeId: { type: 'string', description: '可选：剧集 ID（用于默认输出到 episodes/<ep>/qc）' },
       videoPath: { type: 'string', description: '模式 A：待抽帧 MP4 绝对路径' },
       remotionDir: { type: 'string', description: '模式 B：Remotion 工程目录绝对路径' },
@@ -878,12 +900,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       outputDir,
       concurrency,
       tileWidth,
-    }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    }, exec): Promise<JsonValue> {
       let workspaceDir: string | undefined
       let remotionTemplateDir: string | undefined
       let defaultOutDir: string | undefined
       try {
+        const pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
         const proj = store.loadProject(pid)
         workspaceDir = proj.workspaceDir
         remotionTemplateDir = proj.remotionTemplateDir
@@ -920,7 +942,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     description:
       'Remotion 一键渲染 + 机器质检 + 关键帧网格总览一体化：自动注入托管的 ffmpeg/ffprobe 环境变量，执行 remotion render，完成后自动跑 video_auto_qc 并生成 3×3 关键帧总览图。',
     parameters: {
-      projectId: { type: 'string', description: `可选：项目 ID（默认 ${defaultProject}）` },
+      projectId: { type: 'string', description: '可选：项目 ID 或工作区绝对路径（默认当前会话工作区）' },
       episodeId: { type: 'string', description: '可选：剧集 ID（用于广播进度与默认 qc 输出目录）' },
       remotionDir: { type: 'string', required: true, description: 'Remotion 工程目录绝对路径' },
       compositionId: { type: 'string', required: true, description: 'Remotion Composition ID' },
@@ -941,12 +963,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       extraArgs,
       runQc,
       previewCount,
-    }): Promise<JsonValue> {
-      const pid = projectId || defaultProject
+    }, exec): Promise<JsonValue> {
+      let pid = ''
       let workspaceDir: string | undefined
       let remotionTemplateDir: string | undefined
       let qcDir: string | undefined
       try {
+        pid = resolveProjectTarget(projectId, exec?.agent?.session?.header?.cwd)
         const proj = store.loadProject(pid)
         workspaceDir = proj.workspaceDir
         remotionTemplateDir = proj.remotionTemplateDir

@@ -40,16 +40,6 @@ export class ProjectStore {
       .map(d => d.name)
   }
 
-  /** Find a bundled template project whose workspaceDir matches the given cwd. */
-  private findBundledTemplateForCwd(cwd: string): VideoProjectConfig | null {
-    const normalized = path.resolve(cwd)
-    for (const pid of this.listProjects()) {
-      const cfg = this.loadBundledProject(pid)
-      if (path.resolve(cfg.workspaceDir) === normalized) return cfg
-    }
-    return null
-  }
-
   private loadBundledProject(projectId: string): VideoProjectConfig {
     const filePath = path.join(this.fallbackProjectsRoot, projectId, 'project.yaml')
     if (!fs.existsSync(filePath)) {
@@ -80,7 +70,6 @@ export class ProjectStore {
     opts: {
       name?: string
       description?: string
-      template?: 'blank' | 'tuantuan'
       initialEpisodeId?: string
       initialCharacters?: Array<{ name: string; appearancePrompt: string; referenceImage?: string }>
       imageGenProvider?: string
@@ -99,43 +88,37 @@ export class ProjectStore {
     }
     const baseName = opts.name?.trim() || `${path.basename(resolved)} 视频项目`
 
-    let config: VideoProjectConfig
-    if (opts.template === 'tuantuan') {
-      const tpl = this.loadBundledProject('tuantuan')
-      config = { ...tpl, id: path.basename(resolved), name: baseName, workspaceDir: resolved }
-    } else {
-      config = {
-        id: path.basename(resolved),
-        name: baseName,
-        description: opts.description?.trim() || `绑定到工作区 ${resolved} 的视频项目`,
-        workspaceDir: resolved,
-        modelsConfigured: Boolean(opts.imageGenProvider || opts.videoGenProvider),
-        characters: {},
-        scenes: {},
-        voices: {
-          旁白: { provider: 'edge-tts', voice: 'zh-CN-XiaoyiNeural', pitch: '+0Hz', rate: '+0%' },
+    const config: VideoProjectConfig = {
+      id: path.basename(resolved),
+      name: baseName,
+      description: opts.description?.trim() || `绑定到工作区 ${resolved} 的视频项目`,
+      workspaceDir: resolved,
+      modelsConfigured: Boolean(opts.imageGenProvider || opts.videoGenProvider),
+      characters: {},
+      scenes: {},
+      voices: {
+        旁白: { provider: 'edge-tts', voice: 'zh-CN-XiaoyiNeural', pitch: '+0Hz', rate: '+0%' },
+      },
+      models: {
+        scriptLLM: { provider: 'deepseek', model: 'deepseek-chat' },
+        roughcut: { provider: 'remotion-animatic', model: 'remotion-4', options: { fps: 24, width: 1280, height: 720 } },
+        imageGen: {
+          provider: opts.imageGenProvider || 'volc-seedream',
+          model: opts.imageGenProvider === 'manual-import' ? 'manual' : 'doubao-seedream-5-5-261028',
+          options: { size: '1280x720' },
         },
-        models: {
-          scriptLLM: { provider: 'deepseek', model: 'deepseek-chat' },
-          roughcut: { provider: 'remotion-animatic', model: 'remotion-4', options: { fps: 24, width: 1280, height: 720 } },
-          imageGen: {
-            provider: opts.imageGenProvider || 'volc-seedream',
-            model: opts.imageGenProvider === 'manual-import' ? 'manual' : 'doubao-seedream-5-0-pro-260628',
-            options: { size: '1280x720' },
-          },
-          videoGen: {
-            provider: opts.videoGenProvider || 'volc-seedance',
-            model: opts.videoGenProvider === 'manual-flow' ? 'google-flow' : 'doubao-seedance-2-5-flash-261115',
-            options: { resolution: '720p', aspectRatio: '16:9' },
-          },
-          tts: { provider: 'edge-tts', model: 'neural-zh-cn' },
+        videoGen: {
+          provider: opts.videoGenProvider || 'volc-seedance',
+          model: opts.videoGenProvider === 'manual-flow' ? 'google-flow' : 'doubao-seedance-2-5-260628',
+          options: { resolution: '720p', aspectRatio: '16:9' },
         },
-        review: {
-          channels: ['wechat-wecom', 'local-web', 'dsh-chat'],
-          gates: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'],
-          autoQcBeforeReview: true,
-        },
-      }
+        tts: { provider: 'edge-tts', model: 'neural-zh-cn' },
+      },
+      review: {
+        channels: ['wechat-wecom', 'local-web', 'dsh-chat'],
+        gates: ['topic', 'outline', 'roughcut', 'storyboard', 'clips', 'assembly', 'final'],
+        autoQcBeforeReview: true,
+      },
     }
 
     if (opts.initialCharacters && opts.initialCharacters.length > 0) {
@@ -170,12 +153,7 @@ export class ProjectStore {
         const parsed = parseYaml(fs.readFileSync(localPath, 'utf8')) as VideoProjectConfig
         return { ...parsed, id: parsed.id || path.basename(cwd), workspaceDir: cwd }
       }
-      // Auto-seed from matching bundled template (e.g. /Users/choulu/Documents/自媒体 -> tuantuan)
-      const matched = this.findBundledTemplateForCwd(cwd)
-      if (matched) {
-        return this.saveProject({ ...matched, workspaceDir: cwd }, cwd)
-      }
-      // Otherwise initialize a clean workspace-bound video project config right inside <cwd>/.dsh-video/project.yaml
+      // Initialize a clean workspace-bound video project config right inside <cwd>/.dsh-video/project.yaml
       const fresh: VideoProjectConfig = {
         id: path.basename(cwd),
         name: `${path.basename(cwd)} 视频项目`,
@@ -187,8 +165,8 @@ export class ProjectStore {
         models: {
           scriptLLM: { provider: 'deepseek', model: 'deepseek-chat' },
           roughcut: { provider: 'remotion-animatic', model: 'remotion-4', options: { fps: 24, width: 1280, height: 720 } },
-          imageGen: { provider: 'volc-seedream', model: 'doubao-seedream-5-0-pro-260628', options: { size: '1280x720' } },
-          videoGen: { provider: 'volc-seedance', model: 'doubao-seedance-2-5-flash-261115', options: { resolution: '720p', aspectRatio: '16:9' } },
+          imageGen: { provider: 'volc-seedream', model: 'doubao-seedream-5-5-261028', options: { size: '1280x720' } },
+          videoGen: { provider: 'volc-seedance', model: 'doubao-seedance-2-5-260628', options: { resolution: '720p', aspectRatio: '16:9' } },
           tts: { provider: 'edge-tts', model: 'neural-zh-cn' },
         },
         review: {

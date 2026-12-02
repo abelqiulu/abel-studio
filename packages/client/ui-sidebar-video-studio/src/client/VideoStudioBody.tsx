@@ -178,7 +178,6 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const [tab, setTab] = useState<'dashboard' | 'context' | 'models'>('dashboard')
   const [initialized, setInitialized] = useState<boolean | null>(null)
   const [initName, setInitName] = useState('')
-  const [initTemplate, setInitTemplate] = useState<'blank' | 'tuantuan'>('blank')
   const [initEpId, setInitEpId] = useState('ep01')
   const [initCharName, setInitCharName] = useState('')
   const [initCharPrompt, setInitCharPrompt] = useState('')
@@ -424,7 +423,6 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: initName,
-        template: initTemplate,
         initialEpisodeId: initEpId,
         videoGenProvider: initVideoProvider,
         imageGenProvider: initVideoProvider === 'manual-flow' ? 'manual-import' : 'volc-seedream',
@@ -531,6 +529,36 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
         }
       }
 
+      const rollbackAssetLines: string[] = []
+      if (action === 'reject') {
+        const seenArts = new Set<string>()
+        const existingArts: string[] = []
+        for (const st of STAGES) {
+          const rec = latestState.stages[st.id]
+          if (!rec) continue
+          for (const art of rec.artifacts) {
+            if (art && !seenArts.has(art)) {
+              seenArts.add(art)
+              existingArts.push(`- [${st.label}] ${art}`)
+            }
+          }
+        }
+        if (existingArts.length > 0) {
+          rollbackAssetLines.push('### 现有磁盘资产盘点（请先检查可复用部分，避免重复生成）\n' + existingArts.join('\n'))
+        }
+        const storyShots = latestState.shots.filter(sh => sh.type === 'story')
+        if (storyShots.length > 0) {
+          const shotLines = storyShots.map((sh) => {
+            const parts = [sh.id, `status=${sh.status}`]
+            if (sh.startFramePath) parts.push(`start=${sh.startFramePath}`)
+            if (sh.endFramePath) parts.push(`end=${sh.endFramePath}`)
+            if (sh.clipPath) parts.push(`clip=${sh.clipPath}`)
+            return `- ${parts.join(' | ')}`
+          })
+          rollbackAssetLines.push('### 现有故事镜状态（未标 needs_redo 且未受影响的直接复用）\n' + shotLines.join('\n'))
+        }
+      }
+
       const useNewSession = action === 'approve' && handoffNewSession
       const promptText = action === 'approve'
         ? [
@@ -547,8 +575,9 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           `我已在右侧视频工作台打回「${ep.episodeId}」的「${stageLabel}」阶段，流水线当前回退至「${nextStageLabel}」（${nextStage}）阶段。`,
           submittedFeedback ? `修改意见：${submittedFeedback}` : '',
           submittedRedoShots.length > 0 ? `需重做镜头：${submittedRedoShots.join(', ')}` : '',
-          `请按上述意见重新执行「${nextStageLabel}」阶段，完成后重新调用 video_stage_submit 提交审核，并停下来等我确认。`,
-        ].filter(Boolean).join('\n')
+          ...rollbackAssetLines,
+          `请先核对上述现有资产中哪些仍可直接复用（未受修改影响的音频、首尾帧 PNG、动画镜头 MP4 请直接沿用，不要重复调用生图/生视频），仅按修改意见增量重做「${nextStageLabel}」阶段，完成后重新调用 video_stage_submit 提交审核，并停下来等我确认。`,
+        ].filter(Boolean).join('\n\n')
       window.dispatchEvent(new CustomEvent('abel-vsh:send-session-prompt', {
         detail: {
           sessionId,
@@ -699,19 +728,8 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>项目名称</div>
           <input value={initName} onChange={e => setInitName(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>初始化模版</div>
-              <select value={initTemplate} onChange={e => setInitTemplate(e.target.value as 'blank' | 'tuantuan')} style={inputStyle}>
-                <option value="blank">空白视频项目</option>
-                <option value="tuantuan">团团绘本科普模版</option>
-              </select>
-            </div>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>首集 ID</div>
-              <input value={initEpId} onChange={e => setInitEpId(e.target.value)} style={inputStyle} />
-            </div>
-          </div>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>首集 ID</div>
+          <input value={initEpId} onChange={e => setInitEpId(e.target.value)} style={{ ...inputStyle, marginBottom: 8 }} />
 
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>视频生成方式</div>
           <select
