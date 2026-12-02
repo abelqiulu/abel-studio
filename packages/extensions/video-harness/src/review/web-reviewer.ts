@@ -223,8 +223,9 @@ export class LocalWebReviewer implements ReviewChannel {
 
     // CORS headers so DSH native frontend (127.0.0.1:3080) can call the workspace context API directly
     res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range')
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length')
     if (req.method === 'OPTIONS') {
       res.writeHead(204).end()
       return
@@ -408,15 +409,68 @@ export class LocalWebReviewer implements ReviewChannel {
       return
     }
 
-    // 1. Static media preview: /media?path=/abs/path
+    // 1. Static media preview with HTTP Range support: /media?path=/abs/path
     if (url.pathname === '/media') {
       const target = url.searchParams.get('path')
       if (!target || !fs.existsSync(target)) {
         res.writeHead(404).end('File not found')
         return
       }
+      const stat = fs.statSync(target)
+      if (!stat.isFile()) {
+        res.writeHead(404).end('Not a file')
+        return
+      }
+      const fileSize = stat.size
       const ext = path.extname(target).toLowerCase()
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' })
+      const contentType = MIME[ext] || 'application/octet-stream'
+      const rangeHeader = req.headers.range
+
+      if (rangeHeader && fileSize > 0) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+        if (!match) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` }).end()
+          return
+        }
+        let start: number
+        let end: number
+        if (match[1] === '' && match[2] !== '') {
+          const suffix = Number(match[2])
+          start = Math.max(0, fileSize - suffix)
+          end = fileSize - 1
+        } else {
+          start = Number(match[1])
+          end = match[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1
+        }
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= fileSize || start > end) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` }).end()
+          return
+        }
+        res.writeHead(206, {
+          'Content-Type': contentType,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Content-Length': String(end - start + 1),
+          'Cache-Control': 'no-cache',
+        })
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        fs.createReadStream(target, { start, end }).pipe(res)
+        return
+      }
+
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(fileSize),
+        'Cache-Control': 'no-cache',
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
       fs.createReadStream(target).pipe(res)
       return
     }
