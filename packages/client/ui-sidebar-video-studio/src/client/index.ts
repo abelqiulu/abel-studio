@@ -3,11 +3,13 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { GuideArtworkFiles } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { VideoStudioBody } from './VideoStudioBody.tsx'
@@ -25,7 +27,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 const VIDEO_API_BASE = 'http://127.0.0.1:3880'
 
-export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions']
+export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions', 'workspaces', 'uiWorkspace']
 
 function videoStudioDefinition(): SidebarRightTabDefinition {
   return {
@@ -127,17 +129,54 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'ui-sidebar-video-studio: auto-open for video workspaces')
 
-  // Forward review decisions from the Video Studio panel into the active chat session so the Agent resumes automatically.
+  // Forward review decisions from the Video Studio panel into the active or newly handed-off chat session.
   ctx.effect(() => {
-    const onSendPrompt = (ev: Event): void => {
-      const detail = (ev as CustomEvent<{ sessionId?: SessionId; text?: string }>).detail
-      const text = detail?.text?.trim()
-      if (!detail?.sessionId || !text) return
-      void ctx.sessions.using(
-        detail.sessionId,
+    const sendPromptToSession = async (targetSessionId: SessionId, text: string): Promise<void> => {
+      await ctx.sessions.using(
+        targetSessionId,
         { source: 'videoStudioReview', connection: false },
         ref => ref.binding.session.prompt([{ type: 'text', text }], 'queue'),
       )
+    }
+
+    const onSendPrompt = (ev: Event): void => {
+      const detail = (ev as CustomEvent<{
+        sessionId?: SessionId
+        text?: string
+        handoffToNewSession?: boolean
+        cwd?: string
+      }>).detail
+      const text = detail?.text?.trim()
+      const currentSessionId = detail?.sessionId
+      if (!currentSessionId || !text) return
+
+      if (!detail.handoffToNewSession) {
+        void sendPromptToSession(currentSessionId, text)
+        return
+      }
+
+      void (async () => {
+        try {
+          const cwd = detail.cwd || selectSessionDirectory(ctx.sessions.list.getSnapshot(), currentSessionId)
+          const workspaces = ctx.workspaces.list.getSnapshot().items
+          const matchedWorkspace = workspaces.find(item => item.sessionIds.includes(currentSessionId))
+            ?? (cwd ? workspaces.find(item => item.path === cwd) : undefined)
+          const nextSessionId = matchedWorkspace !== undefined
+            ? await ctx.sessions.create({ workspaceId: matchedWorkspace.workspaceId })
+            : await ctx.sessions.create(cwd ? { cwd } : undefined)
+
+          ctx.uiWorkspace.openSession(nextSessionId)
+          setTimeout(() => {
+            if (ctx.sidebarRight.mounted.getSnapshot() === nextSessionId) {
+              ctx.sidebarRight.openTabIn(nextSessionId, VIDEO_STUDIO_KIND)
+            }
+          }, 120)
+          await sendPromptToSession(nextSessionId, text)
+        } catch (err) {
+          console.warn('video-studio: failed to hand off to new session, falling back to current session:', err)
+          await sendPromptToSession(currentSessionId, text)
+        }
+      })()
     }
     window.addEventListener('abel-vsh:send-session-prompt', onSendPrompt)
     return () => {

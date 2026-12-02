@@ -29,7 +29,7 @@ import { WeChatWeComChannel } from './review/wechat-channel.js'
 import { LocalWebReviewer } from './review/web-reviewer.js'
 
 const execFileAsync = promisify(execFile)
-const SKILL_NAMES = ['remotion-compose', 'video-auto-qc', 'script-continuity'] as const
+const SKILL_NAMES = ['remotion-compose', 'video-auto-qc', 'script-continuity', 'media-api-cookbook'] as const
 
 export interface Config {
   projectsRoot?: string
@@ -73,6 +73,35 @@ function parseSkill(raw: string, filePath: string): { description: string; conte
 const jsonOutput = {
   schema: { type: 'json' as const },
   render: (_args: unknown, value: JsonValue) => [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+}
+
+/**
+ * Strip `undefined` object properties and non-finite numbers so tool outputs
+ * always satisfy DSH's strict lossless-JSON validation.
+ */
+function toLosslessJson(value: unknown): JsonValue {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'boolean' || typeof value === 'string') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (Array.isArray(value)) return value.map(item => toLosslessJson(item))
+  if (typeof value === 'object') {
+    const out: { [key: string]: JsonValue } = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue
+      if (typeof v === 'number' && !Number.isFinite(v)) continue
+      out[k] = toLosslessJson(v)
+    }
+    return out
+  }
+  return String(value)
+}
+
+function hasNonEmptyFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).size > 0
+  } catch {
+    return false
+  }
 }
 
 const MAX_GLOBAL_REF_IMAGES = 4
@@ -162,6 +191,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         const voiceLines = Object.entries(cfg.voices)
           .map(([k, v]) => `- **${k}**: ${v.provider} / ${v.voice} (pitch=${v.pitch ?? '0'}, rate=${v.rate ?? '0'})`)
           .join('\n')
+        const apiExamplesPath = path.join(cfg.workspaceDir, '.dsh-video', 'api-examples.md')
+        const apiExamplesLine = fs.existsSync(apiExamplesPath)
+          ? `- 自定义 API 调用示例（调试/换模型优先参考）: ${apiExamplesPath}`
+          : ''
         const episodes = store.listEpisodes(defaultProject)
         const activeLine = episodes.length
           ? episodes.map(e => `- ${e.episodeId} (${e.title ?? '未命名'}): 当前阶段 \`${e.currentStage}\` [${e.stages[e.currentStage].status}]`).join('\n')
@@ -174,6 +207,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
             '1. 每轮只执行**当前 1 个阶段**的工作；阶段完成后（需质检的先跑 `video_auto_qc`）调用 `video_stage_submit` 提交审核。',
             '2. 只要 `video_stage_submit` 返回 `waiting_review`（或 `STOP_AND_WAIT_FOR_HUMAN_REVIEW`），**必须立刻停止后续工具调用并结束本轮回复**，简洁汇报产物，等待用户在右侧「视频工作台」点击「审核通过，走下一步」或「打回重做」。',
             '3. 在人工审核通过前，**严禁**提前执行下一阶段任务（脚本/配音/生图/生视频/渲染）、**严禁**轮询 `video_pipeline_status`、**严禁**代替用户调用 `video_review_decide`。',
+            '4. **② 梗概对白**提交审核前，须在摘要与文档中明确列出**核心知识点展开深度**与**镜头视觉形式分配**（哪些镜头用 `story` 生图/动画，哪些用 `card` 卡片），减少粗剪返工。',
+            '5. **④ 首尾帧 / ⑤ 动画镜头**直接调用 `video_generate_keyframes` / `video_generate_clips`（内置并发与断点续跑），不要手写临时生图脚本或 `sleep` 轮询。',
           ].join('\n'),
           [
             '### 每集资产自动沉淀规则',
@@ -188,7 +223,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
           '### 配音设定',
           voiceLines,
           '### 模型路由',
-          `- 编剧: ${cfg.models.scriptLLM.provider}/${cfg.models.scriptLLM.model} | 粗剪: ${cfg.models.roughcut.provider}/${cfg.models.roughcut.model} | 首尾帧生图: ${cfg.models.imageGen.provider}/${cfg.models.imageGen.model} | 视频生成: ${cfg.models.videoGen.provider}/${cfg.models.videoGen.model} | 配音: ${cfg.models.tts.provider}`,
+          [
+            `- 编剧: ${cfg.models.scriptLLM.provider}/${cfg.models.scriptLLM.model} | 粗剪: ${cfg.models.roughcut.provider}/${cfg.models.roughcut.model} | 首尾帧生图: ${cfg.models.imageGen.provider}/${cfg.models.imageGen.model} | 视频生成: ${cfg.models.videoGen.provider}/${cfg.models.videoGen.model} | 配音: ${cfg.models.tts.provider}`,
+            apiExamplesLine,
+          ].filter(Boolean).join('\n'),
           '### 当前流水线进度',
           activeLine,
           hydrated.episodeLogText ? `### 历史剧集记录摘要\n${hydrated.episodeLogText.slice(0, 1200)}` : '',
@@ -257,12 +295,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     isConcurrencySafe: () => true,
     async execute({ projectId }): Promise<JsonValue> {
       const pid = projectId || defaultProject
-      return {
+      return toLosslessJson({
         availableProjects: store.listProjects(),
         providers: providers.listAll(),
         reviewChannels: reviewGateway.listChannels(),
         context: store.hydrateContext(pid),
-      } as unknown as JsonValue
+      })
     },
   }))
 
@@ -306,7 +344,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       const res = store.initWorkspaceProject(workspaceDir, opts)
       ctx.emit('system-prompt/change')
       webReviewer.broadcast({ type: 'workspace_updated', cwd: workspaceDir, projectId: res.config.id, episodeId: res.initialEpisode.episodeId, at: new Date().toISOString() })
-      return { ok: true, ...res } as unknown as JsonValue
+      return toLosslessJson({ ok: true, ...res })
     },
   }))
 
@@ -470,7 +508,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
       ctx.emit('system-prompt/change')
       webReviewer.broadcast({ type: 'workspace_updated', cwd: saved.workspaceDir, projectId: saved.id, at: new Date().toISOString() })
-      return { ok: true, workspaceDir: saved.workspaceDir, envKeysWritten, logUpdated, config: saved } as unknown as JsonValue
+      return toLosslessJson({ ok: true, workspaceDir: saved.workspaceDir, envKeysWritten, logUpdated, config: saved })
     },
   }))
 
@@ -485,7 +523,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     output: jsonOutput,
     isConcurrencySafe: () => true,
     async execute({ projectId, episodeId, title }): Promise<JsonValue> {
-      return store.loadOrCreateEpisode(projectId || defaultProject, episodeId, title) as unknown as JsonValue
+      return toLosslessJson(store.loadOrCreateEpisode(projectId || defaultProject, episodeId, title))
     },
   }))
 
@@ -515,16 +553,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         title,
       })
       if (res.state.stages[stageName].status === 'waiting_review') {
-        return {
+        return toLosslessJson({
           ...res,
           nextAction: 'STOP_AND_WAIT_FOR_HUMAN_REVIEW',
           instruction:
             '当前阶段已进入 waiting_review 人工审核卡点。请立刻停止调用任何工具并结束本轮回复，'
             + '向用户简洁汇报本阶段产物，等待用户在右侧「视频工作台」点击审核通过或打回。'
             + '严禁提前执行下一阶段、严禁轮询状态、严禁自行审批。',
-        } as unknown as JsonValue
+        })
       }
-      return res as unknown as JsonValue
+      return toLosslessJson(res)
     },
   }))
 
@@ -563,7 +601,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         summary: action === 'approve' ? '审核已通过' : (feedback || '已打回返工'),
         at: new Date().toISOString(),
       })
-      return st as unknown as JsonValue
+      return toLosslessJson(st)
     },
   }))
 
@@ -602,62 +640,125 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       fs.writeFileSync(dialoguePath, JSON.stringify(rows, null, 2), 'utf8')
       fs.writeFileSync(timingPath, JSON.stringify(timings), 'utf8')
       webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'roughcut', at: new Date().toISOString() })
-      return { dialoguePath, timingPath, timings, wavPaths } as unknown as JsonValue
+      return toLosslessJson({ dialoguePath, timingPath, timings, wavPaths })
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'video_generate_keyframes',
-    description: '调用项目配置的 imageGen 模型（如火山方舟 Seedream 或 manual-import）生成严格锁定角色参考图的首尾帧。',
+    description: '调用项目配置的 imageGen 模型（如火山方舟 Seedream 或 manual-import）并发生成严格锁定角色参考图的首尾帧，默认跳过已存在的非空 PNG 以支持断点续跑，并保存分镜状态。',
     parameters: {
       projectId: { type: 'string' },
       episodeId: { type: 'string', required: true },
-      shots: { type: 'json', required: true, description: 'ShotSpec 数组' },
+      shots: {
+        type: 'json',
+        required: true,
+        description:
+          'ShotSpec 数组，每项包含：id (如 "shot-01")、sceneIndices (number[])、title (string)、type ("story" | "card")、durationSec (number)、status ("pending")；story 镜头填 imagePromptStart（首帧提示词）、可选 imagePromptEnd（尾帧提示词，自动锁定首帧）、可选 videoPrompt。',
+      },
+      overwrite: {
+        type: 'boolean',
+        description: '是否覆盖已存在的非空首尾帧 PNG（默认 false，跳过已有文件实现断点续跑）',
+      },
+      concurrency: {
+        type: 'number',
+        description: '并发生成的镜头数（默认 3，范围 1-6；单镜内仍先首帧后尾帧以锁定首帧）',
+      },
     },
     output: jsonOutput,
-    async execute({ projectId, episodeId, shots }): Promise<JsonValue> {
+    async execute({ projectId, episodeId, shots, overwrite, concurrency }): Promise<JsonValue> {
       const pid = projectId || defaultProject
       const project = store.loadProject(pid)
       const state = store.loadOrCreateEpisode(pid, episodeId)
       const imgProvider = providers.getImage(project.models.imageGen.provider)
       const allRefs = Object.values(project.characters).flatMap(c => c.referenceImages)
       const list = shots as unknown as ShotSpec[]
-      const results: Array<{ shotId: string; start?: string | undefined; end?: string | undefined }> = []
+      const keyframesDir = path.join(state.episodeDir, 'keyframes')
+      fs.mkdirSync(keyframesDir, { recursive: true })
 
-      for (const shot of list) {
-        if (shot.type !== 'story') continue
-        const startPath = path.join(state.episodeDir, 'keyframes', `${shot.id}_start.png`)
-        const endPath = path.join(state.episodeDir, 'keyframes', `${shot.id}_end.png`)
-        if (shot.imagePromptStart) {
-          await imgProvider.generate({
-            prompt: shot.imagePromptStart,
-            refImages: allRefs,
-            aspectRatio: '16:9',
-            outputPath: startPath,
-            model: project.models.imageGen,
-            workspaceDir: project.workspaceDir,
-          })
-          shot.startFramePath = startPath
-        }
-        if (shot.imagePromptEnd) {
-          await imgProvider.generate({
-            prompt: shot.imagePromptEnd,
-            refImages: allRefs,
-            lockedFrame: shot.startFramePath,
-            aspectRatio: '16:9',
-            outputPath: endPath,
-            model: project.models.imageGen,
-            workspaceDir: project.workspaceDir,
-          })
-          shot.endFramePath = endPath
-        }
-        shot.status = 'keyframes_ready'
-        results.push({ shotId: shot.id, start: shot.startFramePath, end: shot.endFramePath })
+      const forceOverwrite = overwrite === true
+      const storyShots = list.filter(shot => shot.type === 'story')
+      const limit = Math.min(Math.max(1, Math.floor(concurrency ?? 3)), 6)
+
+      interface KeyframeShotResult {
+        shotId: string
+        start?: string | undefined
+        end?: string | undefined
+        reusedStart?: boolean | undefined
+        reusedEnd?: boolean | undefined
+        error?: string | undefined
       }
+      const results: KeyframeShotResult[] = new Array(storyShots.length)
+      let cursor = 0
+
+      const worker = async (): Promise<void> => {
+        while (cursor < storyShots.length) {
+          const idx = cursor++
+          const shot = storyShots[idx]
+          if (!shot) continue
+          const startPath = path.join(keyframesDir, `${shot.id}_start.png`)
+          const endPath = path.join(keyframesDir, `${shot.id}_end.png`)
+          let reusedStart = false
+          let reusedEnd = false
+          try {
+            if (shot.imagePromptStart) {
+              if (!forceOverwrite && hasNonEmptyFile(startPath)) {
+                reusedStart = true
+              } else {
+                await imgProvider.generate({
+                  prompt: shot.imagePromptStart,
+                  refImages: allRefs,
+                  aspectRatio: '16:9',
+                  outputPath: startPath,
+                  model: project.models.imageGen,
+                  workspaceDir: project.workspaceDir,
+                })
+              }
+              shot.startFramePath = startPath
+            }
+            if (shot.imagePromptEnd) {
+              if (!forceOverwrite && hasNonEmptyFile(endPath)) {
+                reusedEnd = true
+              } else {
+                await imgProvider.generate({
+                  prompt: shot.imagePromptEnd,
+                  refImages: allRefs,
+                  lockedFrame: shot.startFramePath,
+                  aspectRatio: '16:9',
+                  outputPath: endPath,
+                  model: project.models.imageGen,
+                  workspaceDir: project.workspaceDir,
+                })
+              }
+              shot.endFramePath = endPath
+            }
+            shot.status = 'keyframes_ready'
+            results[idx] = {
+              shotId: shot.id,
+              start: shot.startFramePath,
+              end: shot.endFramePath,
+              ...(reusedStart ? { reusedStart: true } : {}),
+              ...(reusedEnd ? { reusedEnd: true } : {}),
+            }
+          } catch (err) {
+            shot.status = 'needs_redo'
+            results[idx] = {
+              shotId: shot.id,
+              start: shot.startFramePath,
+              end: shot.endFramePath,
+              error: err instanceof Error ? err.message : String(err),
+            }
+          }
+        }
+      }
+
+      const workerCount = Math.min(limit, storyShots.length)
+      await Promise.all(Array.from({ length: workerCount }, () => worker()))
+
       state.shots = list
       store.saveEpisode(state)
       webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'storyboard', at: new Date().toISOString() })
-      return { results } as unknown as JsonValue
+      return toLosslessJson({ results })
     },
   }))
 
@@ -711,7 +812,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       }
       store.saveEpisode(state)
       webReviewer.broadcast({ type: 'pipeline_updated', cwd: project.workspaceDir, projectId: pid, episodeId, stage: 'clips', at: new Date().toISOString() })
-      return { outputs } as unknown as JsonValue
+      return toLosslessJson({ outputs })
     },
   }))
 
@@ -726,12 +827,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     async execute({ videoPath }): Promise<JsonValue> {
       const issues: AutoQcReport['issues'] = []
       if (!fs.existsSync(videoPath)) {
-        return {
+        return toLosslessJson({
           passed: false,
           checkedAt: new Date().toISOString(),
           videoPath,
           issues: [{ severity: 'error', code: 'FILE_MISSING', message: `File not found: ${videoPath}` }],
-        } as unknown as JsonValue
+        })
       }
       const stat = fs.statSync(videoPath)
       if (stat.size < 10_000) {
@@ -761,7 +862,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       } catch {
         issues.push({ severity: 'warning', code: 'FFPROBE_UNAVAILABLE', message: 'ffprobe not found in PATH' })
       }
-      return {
+      return toLosslessJson({
         passed: !issues.some(i => i.severity === 'error'),
         checkedAt: new Date().toISOString(),
         videoPath,
@@ -769,7 +870,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         fps,
         frameCount,
         issues,
-      } as unknown as JsonValue
+      })
     },
   }))
 }

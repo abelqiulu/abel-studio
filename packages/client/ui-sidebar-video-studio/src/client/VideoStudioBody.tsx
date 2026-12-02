@@ -196,6 +196,13 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
   const [feedback, setFeedback] = useState('')
   const [redoShots, setRedoShots] = useState<string[]>([])
   const [rollbackTo, setRollbackTo] = useState<string>('')
+  const [handoffNewSession, setHandoffNewSession] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('abel-vsh:handoff-new-session') !== 'false'
+    } catch {
+      return true
+    }
+  })
   const [statusMsg, setStatusMsg] = useState('')
   const [sseConnected, setSseConnected] = useState(false)
   const [liveAlert, setLiveAlert] = useState<LiveAlert | null>(null)
@@ -478,6 +485,7 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
     const isFinalApproved = action === 'approve' && targetStage === 'final'
 
     if (data.ok && !isFinalApproved) {
+      const latestState = data.state ?? ep
       const distillHint = action === 'approve' && targetStage === 'storyboard'
         ? '在开始生成动画前，如本集过审首尾帧中出现了新角色或可复用的常驻场景/风格，'
           + '请先调用 video_update_context（upsertCharacter / upsertScene）沉淀到全局资产（不要覆盖老角色锁定人设）。'
@@ -485,14 +493,56 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           ? '在提交成片交付（final）前，请先调用 video_update_context：通过 appendEpisodeLog 沉淀本集摘要、知识点与下集悬念，'
             + '并补齐本集确认的新角色/新场景/新音色。'
           : ''
+
+      const handoffLines: string[] = []
+      if (action === 'approve') {
+        const targetIdx = STAGES.findIndex(s => s.id === targetStage)
+        const stageBriefs: string[] = []
+        const seenArtifacts = new Set<string>()
+        const artifactList: string[] = []
+        for (let i = 0; i <= targetIdx; i += 1) {
+          const st = STAGES[i]
+          if (!st) continue
+          const rec = latestState.stages[st.id]
+          if (!rec) continue
+          if (rec.summary) {
+            stageBriefs.push(`- ${st.label} (v${rec.version}): ${rec.summary}`)
+          }
+          for (const art of rec.artifacts) {
+            if (art && !seenArtifacts.has(art)) {
+              seenArtifacts.add(art)
+              artifactList.push(art)
+            }
+          }
+        }
+        if (stageBriefs.length > 0) {
+          handoffLines.push('### 上游已过审摘要\n' + stageBriefs.join('\n'))
+        }
+        if (artifactList.length > 0) {
+          handoffLines.push('### 上游产物路径清单\n' + artifactList.map(p => `- ${p}`).join('\n'))
+        }
+        if (latestState.shots.length > 0) {
+          const storyCount = latestState.shots.filter(sh => sh.type === 'story').length
+          const kfReady = latestState.shots.filter(sh => sh.startFramePath || sh.endFramePath).length
+          const clipReady = latestState.shots.filter(sh => sh.status === 'ready').length
+          handoffLines.push(
+            `### 分镜状态\n- 共 ${latestState.shots.length} 镜（story: ${storyCount}，已有首尾帧: ${kfReady}，成片就绪: ${clipReady}）；详情见 episodes/${ep.episodeId}/state.json`,
+          )
+        }
+      }
+
+      const useNewSession = action === 'approve' && handoffNewSession
       const promptText = action === 'approve'
         ? [
-          `我已在右侧视频工作台审核通过「${ep.episodeId}」的「${stageLabel}」阶段。`,
+          `【阶段交接】${ep.episodeId}${latestState.title ? `（${latestState.title}）` : ''} → ${nextStageLabel}（${nextStage}）`,
+          `我已在右侧视频工作台审核通过「${ep.episodeId}」的「${stageLabel}」阶段，流水线已推进至「${nextStageLabel}」（${nextStage}）阶段。`,
           submittedFeedback ? `审核备注：${submittedFeedback}` : '',
-          `流水线已推进至「${nextStageLabel}」（${nextStage}）阶段。`,
+          ...handoffLines,
           distillHint,
-          `请现在只执行「${nextStageLabel}」阶段的工作，完成后调用 video_stage_submit 提交审核，并立刻停下来等我审核确认。`,
-        ].filter(Boolean).join('\n')
+          useNewSession
+            ? `本会话为过审交接后的干净会话（上下文已清理），所有上游产物路径与状态已列在上方。请直接按路径读取所需文件，只执行「${nextStageLabel}」阶段的工作，完成后调用 video_stage_submit 提交审核，并立刻停下来等我审核确认。`
+            : `请现在只执行「${nextStageLabel}」阶段的工作，完成后调用 video_stage_submit 提交审核，并立刻停下来等我审核确认。`,
+        ].filter(Boolean).join('\n\n')
         : [
           `我已在右侧视频工作台打回「${ep.episodeId}」的「${stageLabel}」阶段，流水线当前回退至「${nextStageLabel}」（${nextStage}）阶段。`,
           submittedFeedback ? `修改意见：${submittedFeedback}` : '',
@@ -500,7 +550,12 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
           `请按上述意见重新执行「${nextStageLabel}」阶段，完成后重新调用 video_stage_submit 提交审核，并停下来等我确认。`,
         ].filter(Boolean).join('\n')
       window.dispatchEvent(new CustomEvent('abel-vsh:send-session-prompt', {
-        detail: { sessionId, text: promptText },
+        detail: {
+          sessionId,
+          text: promptText,
+          handoffToNewSession: useNewSession,
+          cwd: workspaceCwd,
+        },
       }))
     }
 
@@ -509,7 +564,9 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
         ? isFinalApproved
           ? '✅ 终版成片已审核通过！'
           : action === 'approve'
-            ? `✅ 审核通过，已推进至 ${nextStageLabel}，并已自动通知 Agent 继续执行`
+            ? handoffNewSession
+              ? `✅ 审核通过，已交接至新会话继续执行 ${nextStageLabel}`
+              : `✅ 审核通过，已推进至 ${nextStageLabel}，并已自动通知 Agent 继续执行`
             : `↩️ 已打回并回退至 ${nextStageLabel}，并已自动通知 Agent 返工`
         : `❌ ${data.error}`,
     )
@@ -1086,6 +1143,22 @@ export function VideoStudioBody(props: PropsRuntime<'sidebar.right.pane.tab'>): 
                       onChange={e => setFeedback(e.target.value)}
                       style={{ ...inputStyle, marginBottom: 8 }}
                     />
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, opacity: 0.85, marginBottom: 8, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={handoffNewSession}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                          setHandoffNewSession(next)
+                          try {
+                            window.localStorage.setItem('abel-vsh:handoff-new-session', String(next))
+                          } catch {
+                            // Ignore storage quota or private-mode restrictions
+                          }
+                        }}
+                      />
+                      <span>过审后自动交接至新会话（清理上下文，附带上游产物清单）</span>
+                    </label>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                       <button type="button" style={btnStyle(true)} onClick={() => void submitDecision('approve')}>
                         ✅ 审核通过，走下一步
