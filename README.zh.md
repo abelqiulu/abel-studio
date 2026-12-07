@@ -94,6 +94,19 @@ flowchart LR
 
 ---
 
+## 与同类方案对比
+
+| 类别 | 代表工具 | 擅长场景 | `abel-studio` 的差异化优势 |
+| :--- | :--- | :--- | :--- |
+| **AI 视频生成平台** | Runway、可灵、即梦、Google Flow | 单镜头画质与运镜生成 | 仅面向单镜出片；`abel-studio` 补齐多集连续性记忆、Remotion 精剪与 7 阶段审核状态机 |
+| **SaaS 分镜工具** | LTX Studio、Boords | 表单式分镜向导 | 封闭云端并绑定厂商模型；`abel-studio` 本地优先、多模态路由解耦，支持代码级 Remotion 动画与自定义质检 |
+| **视频工作流 / 节点工具** | ComfyUI、n8n、Dify | 单镜头像素级控制（ControlNet / LoRA / 本地开源模型）与固定 DAG 批处理 | 静态节点图难以维护动态变化的整片分镜；`abel-studio` 支持边聊边改镜头数、按 TTS 实际时长动态对齐画面、Agent 自动抽帧质检、单镜重抽与跨步回退复用资产，以及跨集沉淀人设/场景 |
+| **编程 Agent + Remotion** | Claude Code / Cursor + Skills | Remotion 代码级精准控制 | 纯 CLI/对话导致产物分散；`abel-studio` 提供可视化 7 阶段面板、媒体内联审片、待审 SSE 提醒与音画时长对照条 |
+
+> **与 ComfyUI 是上下游互补关系，而非互斥替代**：ComfyUI 强在单镜头的底层生成控制与本地开源模型生态；`abel-studio` 负责把一整部片子 / 多集内容从剧本、动态分镜、音画卡点、人工审批到 Remotion 成片交付管起来。由于多模态模型路由解耦，ComfyUI 工作流也可以作为底层视频/图像生成后端接入 `abel-studio`。
+
+---
+
 ## 快速启动
 
 ### 运行环境

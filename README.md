@@ -100,8 +100,10 @@ Each project maintains `<workspace>/.dsh-video/project.yaml` storing:
 | :--- | :--- | :--- | :--- |
 | **AI Video Generators** | Runway, Kling, Jimeng, Google Flow | Single-clip quality & camera motion | Single-shot generation only — no series memory, Remotion assembly, or review state machine |
 | **SaaS Storyboard Tools** | LTX Studio, Boords | Guided form-based storyboard pipelines | Closed SaaS tied to vendor models; no local files, code-driven Remotion animations, or custom QC |
-| **Workflow / Node Tools** | ComfyUI, n8n, Dify | Flexible DAG automation | Built for unattended pipelines, not conversational script iteration + arbitrary rollback review loops |
+| **Workflow / Node Tools** | ComfyUI, n8n, Dify | Single-shot pixel-level control (ControlNet, LoRA, local open models) & fixed DAG batching | Static node graphs struggle with episode-level dynamic shot lists; `abel-studio` handles conversational script/shot iteration, TTS-driven audio-vs-video duration alignment, automated frame QC, selective shot redo with rollback asset reuse, and cross-episode asset memory |
 | **Coding Agents + Remotion** | Claude Code / Cursor + Skills | Full code control over Remotion | Pure CLI/chat with scattered files; lacks visual 7-stage dashboard, media reviewer, and shot alignment UI |
+
+> **Complementary with ComfyUI, not mutually exclusive**: ComfyUI excels at low-level single-shot generation and local open-model ecosystems, while `abel-studio` manages end-to-end episode production — dynamic storyboarding, voiceover timing alignment, human review gates, rollback reuse, and Remotion assembly. Because multimodal providers are decoupled, ComfyUI workflows can also be integrated as an underlying generation backend.
 
 ---
 
